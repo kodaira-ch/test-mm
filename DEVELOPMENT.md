@@ -57,6 +57,7 @@ Worker details:
 - Inputs are downloaded before each job and deleted after it.
 - Outputs stay on disk, because a cached output node re-sends `executed` for the existing file.
 - If the generator is closed early (cancel, timeout), the handler deletes the prompt from the worker's queue and interrupts it.
+- The manifest's `local_nodes` lists folders or `.py` files in the `custom_nodes` folder holding the plugin. `release.deploy_tree` adds their files under `local_nodes/` on the deploy branch (a git checkout's tracked and unignored files, uncommitted edits included, without Python caches), and the Dockerfile copies them into `/comfyui/custom_nodes/` after everything else but the worker. `local_nodes_changed` compares them with the deployed branch.
 - Runtime entries (`"runtime": true` in the manifest) are left out of the Dockerfile. The local backend sends the ones the prompt uses in the job's `runtime` field: models whose name is an input value, and node packs that provide one of its nodes (`validate.runtime_entries`). Before queueing, the worker:
   - downloads missing models via a `.part` file;
   - clones missing node packs into `<pack>.disabled`, which ComfyUI's loader skips, and pip-installs their requirements with torch/torchvision/torchaudio pinned to the installed versions;
@@ -110,7 +111,7 @@ The selected endpoint is kept in `localStorage` (`CloudRun.endpoint`) and sent a
 | `POST /cloud/endpoints` | `{"name", "copy_from"?}`: new endpoint, ComfyUI pinned to the local commit (or `v<version>` without git) |
 | `PUT /cloud/endpoints/{name}` | Save a manifest (checked by `check_manifest`) and regenerate its Dockerfile |
 | `POST /cloud/endpoints/{name}/missing` | `{"class_types", "models"}` from the open workflow → node packs and models the manifest lacks |
-| `GET /cloud/endpoints/{name}/addable_node_packs` | Locally installed node packs with a known repository that the manifest lacks: git installs (URL and commit from `.git`) and Comfy Registry installs (URL from the `Repository` entry of their `pyproject.toml`; pinned to HEAD when added) |
+| `GET /cloud/endpoints/{name}/addable_node_packs` | Locally installed node packs the manifest lacks, with their repository if known (URL and commit from `.git`, or for Comfy Registry installs the `Repository` entry of their `pyproject.toml`, pinned to HEAD when added) and `copyable`: whether they're in the `custom_nodes` folder holding the plugin |
 | `POST /cloud/resolve_commit` | `{"url"}` → current HEAD commit via `git ls-remote`, https URLs only |
 
 Models for "missing" come from the `models` lists that workflows embed in node properties (`{name, url, directory}`).

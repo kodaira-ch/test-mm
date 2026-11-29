@@ -62,3 +62,19 @@ def test_runtime_entries_stay_out_of_the_image():
 def test_check_manifest_rejects_non_boolean_runtime():
     with pytest.raises(ValueError):
         check_manifest({**MANIFEST, "models": [{"name": "m.safetensors", "directory": "vae", "url": "https://x", "runtime": "yes"}]})
+
+
+def test_local_nodes_are_copied_last():
+    manifest = {**MANIFEST, "local_nodes": ["My Pack", "single_node.py"]}
+    text = dockerfile(manifest)
+    assert 'COPY ["local_nodes/My Pack", "/comfyui/custom_nodes/My Pack"]' in text
+    assert "pip install -r '/comfyui/custom_nodes/My Pack/requirements.txt'" in text
+    assert 'COPY ["local_nodes/single_node.py", "/comfyui/custom_nodes/single_node.py"]\n\n' in text
+    assert text.index("transformers<5") < text.index("local_nodes/") < text.index("COPY worker /worker")
+    check_manifest(manifest)
+
+
+@pytest.mark.parametrize("name", ["../up", "a/b", ".hidden", "", 3])
+def test_check_manifest_rejects_bad_local_nodes(name):
+    with pytest.raises(ValueError):
+        check_manifest({**MANIFEST, "local_nodes": [name]})

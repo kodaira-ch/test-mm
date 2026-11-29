@@ -13,6 +13,7 @@ ENDPOINTS_DIR = os.path.join(PLUGIN_DIR, "endpoints")
 COMFY_DIR = os.path.dirname(os.path.dirname(PLUGIN_DIR))
 COMFYUI_URL = "https://github.com/Comfy-Org/ComfyUI"
 ENDPOINT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}")
+LOCAL_NODE = re.compile(r"[^./\\\x00-\x1f][^/\\\x00-\x1f]*")  # a folder or .py file directly in custom_nodes
 MODEL_PATH = re.compile(r"[^/\\\x00-\x1f][^\\\x00-\x1f]*")  # relative, no backslashes or control characters; ".." is checked separately
 
 HEADER = """\
@@ -71,6 +72,14 @@ def node_layer(node):
     return f"RUN {git_checkout(node['url'], node.get('commit'), path)} \\\n && if [ -f {req} ]; then pip install -r {req}; fi\n"
 
 
+def local_node_layer(name):
+    """A node pack copied from the local custom_nodes folder: deploys put its files under local_nodes/ on the endpoint branch."""
+    dest = f"/comfyui/custom_nodes/{name}"
+    out = f"COPY {json.dumps([f'local_nodes/{name}', dest])}\n"
+    req = shlex.quote(dest + "/requirements.txt")
+    return out if name.endswith(".py") else out + f"RUN if [ -f {req} ]; then pip install -r {req}; fi\n"
+
+
 def dockerfile(manifest):
     comfyui = manifest["comfyui"]
     out = [HEADER, "\n# Models, one layer each.\nWORKDIR /comfyui/models\n"]
@@ -79,6 +88,8 @@ def dockerfile(manifest):
     out += [node_layer(n) for n in manifest["custom_nodes"] if not n.get("runtime")]
     if manifest["pip"]:
         out.append("RUN pip install " + " ".join(shlex.quote(p) for p in manifest["pip"]) + "\n")
+    if manifest.get("local_nodes"):  # after everything else that's slow: editing a copied pack only rebuilds these layers
+        out += ["\n# Node packs copied from the local custom_nodes folder.\n"] + [local_node_layer(n) for n in manifest["local_nodes"]]
     out += ["\n", FOOTER]
     return "".join(out)
 
@@ -113,6 +124,9 @@ def check_manifest(manifest):
         for part in (model["directory"], model["name"]):
             if not MODEL_PATH.fullmatch(part) or ".." in part.split("/"):
                 raise ValueError(f"invalid model path {part!r}")
+    for name in manifest.get("local_nodes", []):
+        if not isinstance(name, str) or not LOCAL_NODE.fullmatch(name):
+            raise ValueError(f"invalid local node pack {name!r}")
     if not all(isinstance(p, str) for p in manifest.get("pip", [])):
         raise ValueError("pip must be a list of strings")
     if not isinstance(manifest.get("comfy_args", ""), str):
@@ -143,6 +157,7 @@ def save_manifest(name, manifest):
     """Write the manifest and regenerate its Dockerfile."""
     check_manifest(manifest)
     manifest = {"endpoint_id": manifest["endpoint_id"], "comfyui": manifest["comfyui"], "custom_nodes": manifest.get("custom_nodes", []),
+                **({"local_nodes": manifest["local_nodes"]} if manifest.get("local_nodes") else {}),
                 "pip": manifest.get("pip", []), "models": manifest.get("models", []),
                 "comfy_args": manifest.get("comfy_args", "")}
     path = endpoint_dir(name)

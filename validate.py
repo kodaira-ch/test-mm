@@ -7,7 +7,7 @@ import execution
 import folder_paths
 import nodes
 from app.deploy_to_cloud import scan_custom_nodes
-from .manifest import pack_name
+from .manifest import PLUGIN_DIR, pack_name
 
 NOT_MODEL_FOLDERS = {"configs", "custom_nodes"}
 CORE_FILE_NODES = {"websocket_image_save"}  # shipped in ComfyUI's own custom_nodes folder, so the image has it too
@@ -67,6 +67,12 @@ def local_node_packs():
     return packs
 
 
+def copyable_node_packs():
+    """{module name: folder or file name} of the enabled packs next to this plugin, where deploys copy local_nodes from."""
+    return {p["dirName"].removesuffix(".py"): p["dirName"] for p in scan_custom_nodes([os.path.dirname(PLUGIN_DIR)])
+            if p["enabled"] and p["dirName"] != os.path.basename(PLUGIN_DIR)}
+
+
 def repo_key(url):
     """host/owner/repo of a git URL, so https, ssh and .git variants of one repository compare equal."""
     url = re.sub(r"^[a-z+]+://", "", url.strip().lower()).removesuffix("/").removesuffix(".git")
@@ -76,6 +82,8 @@ def repo_key(url):
 def manifest_entry(pack, manifest, local):
     """The manifest's node pack entry for a local pack folder, matched by repository URL or else by folder name.
     Registry installs often use another folder name than the repository, e.g. deno-custom-nodes."""
+    if pack.removesuffix(".py") in (name.removesuffix(".py") for name in manifest.get("local_nodes", [])):
+        return {"local": pack}
     url = local.get(pack, {}).get("url")
     for entry in manifest["custom_nodes"]:
         if pack_name(entry["url"]).lower() == pack.lower() or (url and repo_key(url) == repo_key(entry["url"])):
@@ -101,7 +109,7 @@ def missing_node_packs(prompt, manifest, endpoint):
         if pack is None or manifest_entry(pack, manifest, local):
             continue
         error = {"type": "cloud_missing_node_pack", "message": "Node pack is not in the cloud image",
-                 "details": f"{pack}: add it to endpoints/{endpoint}/manifest.json", "extra_info": {}}
+                 "details": f"{pack}: add or copy it in the Cloud tab's node packs for {endpoint}", "extra_info": {}}
         node_errors[node_id] = {"errors": [error], "dependent_outputs": [], "class_type": node["class_type"]}
     return node_errors
 

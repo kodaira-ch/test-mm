@@ -5,8 +5,8 @@ import os
 from aiohttp import web
 
 import folder_paths
-from .manifest import endpoint_dir, endpoint_names, load_manifest, new_manifest, pack_name, save_manifest
-from .validate import local_node_packs, manifest_entry, node_pack
+from .manifest import PLUGIN_DIR, endpoint_dir, endpoint_names, load_manifest, new_manifest, pack_name, save_manifest
+from .validate import copyable_node_packs, local_node_packs, manifest_entry, node_pack
 
 
 COMFY_DIR = os.path.dirname(os.path.abspath(folder_paths.__file__))  # the running ComfyUI, wherever custom_nodes lives
@@ -56,21 +56,26 @@ def add_routes(routes):
         body = await request.json()
         manifest = load_manifest(name)
         local = await asyncio.to_thread(local_node_packs)
+        copyable = await asyncio.to_thread(copyable_node_packs)
         packs = sorted({pack for pack in map(node_pack, body.get("class_types", [])) if pack and not manifest_entry(pack, manifest, local)})
         have_models = {(folder_paths.map_legacy(m["directory"]), m["name"]) for m in manifest["models"]}
         models = [m for m in body.get("models", []) if (folder_paths.map_legacy(m["directory"]), m["name"]) not in have_models]
-        return web.json_response({"node_packs": [{"name": p, **local.get(p, {"url": None, "commit": None})} for p in packs], "models": models})
+        return web.json_response({"node_packs": [{"name": p, **local.get(p, {"url": None, "commit": None}), "local": copyable.get(p)} for p in packs],
+                                  "models": models})
 
     @routes.get("/cloud/endpoints/{name}/addable_node_packs")
     async def addable_node_packs(request):
-        """Locally installed node packs with a known repository that the endpoint's manifest doesn't have yet."""
+        """Locally installed node packs the endpoint's manifest doesn't have yet: with their repository if known, and whether
+        a deploy can copy them (only from the custom_nodes folder holding this plugin)."""
         name = request.match_info["name"]
         if name not in endpoint_names():
             return error(404, f"Unknown endpoint {name!r}")
         manifest = load_manifest(name)
         packs = await asyncio.to_thread(local_node_packs)
-        return web.json_response([{"name": pack, **info} for pack, info in sorted(packs.items())
-                                  if pack != "comfy_cloud_run" and not manifest_entry(pack, manifest, packs)])
+        copyable = set((await asyncio.to_thread(copyable_node_packs)).values())
+        plugin = os.path.basename(PLUGIN_DIR)
+        return web.json_response([{"name": pack, **packs.get(pack, {"url": None, "commit": None}), "copyable": pack in copyable}
+                                  for pack in sorted(set(packs) | copyable) if pack != plugin and not manifest_entry(pack, manifest, packs)])
 
     @routes.post("/cloud/resolve_commit")
     async def resolve_commit(request):

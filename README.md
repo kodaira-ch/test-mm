@@ -93,6 +93,11 @@ Each model and node pack in the Cloud tab has an **image / runtime** switch:
 
 Runtime is handy for trying things out and for small, rarely used models or node packs. Switch them to image once you keep them. A runtime node pack's Python requirements are installed with the image's PyTorch pinned, but other dependency conflicts only show up when a job runs.
 
+Node packs can get into the image in two ways:
+
+- **Add from git** (or a git URL): the image clones the pack's repository at the commit you have checked out. Only pushed commits work, and the pack can also be installed at runtime.
+- **Copy**: each deploy copies the pack's files from your `custom_nodes` folder to the endpoint branch, uncommitted edits included, and the image copies them in. This works for packs without a repository, such as a single `.py` file, and for your own edits. Copied packs are always in the image. Changing their files shows up as a pending deploy. For a git checkout, files its `.gitignore` excludes are left out. Files over GitHub's 100 MB limit stop the deploy.
+
 ### ComfyUI options
 
 The **ComfyUI options** section of the Cloud tab sets command line options for the worker's ComfyUI, e.g. `--use-ck-attention --highvram`. Type them, or pick from **Add an option…**. They're sent with every job, so a change applies to the next run without a rebuild. A warm worker restarts its ComfyUI once when they change.

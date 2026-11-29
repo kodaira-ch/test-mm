@@ -1,7 +1,8 @@
 """Deploy an endpoint to its branch, cloud/<name>, and create the GitHub release that makes RunPod rebuild its image.
 
 The current branch (normally main) is never changed: endpoints/ is untracked there. A deploy commits HEAD's tree plus the
-endpoint's generated Dockerfile at the root and its manifest, using a temporary index, and pushes only cloud/<name>.
+endpoint's generated Dockerfile at the root, its manifest and the files of its local_nodes under local_nodes/, using a
+temporary index, and pushes only cloud/<name>.
 """
 import asyncio
 import json
@@ -16,6 +17,8 @@ import urllib.parse
 from aiohttp import web
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+CUSTOM_NODES_DIR = os.path.dirname(PLUGIN_DIR)
+GITHUB_FILE_LIMIT = 100 * 1000 ** 2  # GitHub rejects pushes with larger files
 GITHUB_REMOTE = re.compile(r"(?:git@github\.com:|https://github\.com/)([^/]+/[^/]+?)(?:\.git)?/?")
 lock = asyncio.Lock()
 # The plugin commit this process loaded. Once HEAD differs, e.g. after Update plugin, a restart applies the new code.
@@ -69,15 +72,48 @@ def release_page_url(remote, tag, commit):
     return f"https://github.com/{m.group(1)}/releases/new?" + urllib.parse.urlencode({"tag": tag, "target": commit, "title": tag})
 
 
+async def local_node_files(pack):
+    """{path relative to custom_nodes: absolute path} of a local node pack as it is on disk, uncommitted edits included.
+    A git checkout gives its tracked and not ignored files, anything else all its files; Python caches are left out."""
+    path = os.path.join(CUSTOM_NODES_DIR, pack)
+    if os.path.isfile(path):
+        return {pack: path}
+    if not os.path.isdir(path):
+        raise GitError(f"Node pack {pack} is not in {CUSTOM_NODES_DIR}")
+    if os.path.exists(os.path.join(path, ".git")):
+        names = (await run("git", "-C", path, "ls-files", "-z", "--cached", "--others", "--exclude-standard")).split("\0")
+    else:
+        names = [os.path.relpath(os.path.join(root, f), path) for root, _, files in os.walk(path) for f in files]
+    names = [n for n in names if n and "__pycache__" not in n.split("/") and not n.endswith(".pyc")]
+    files = {f"{pack}/{n}": os.path.join(path, n) for n in names if os.path.isfile(os.path.join(path, n)) and not os.path.islink(os.path.join(path, n))}
+    if not files:
+        raise GitError(f"Node pack {pack} has no files to copy")
+    return files
+
+
 async def deploy_tree(name, dockerfile):
-    """HEAD's tree plus the endpoint's Dockerfile at the root and endpoints/<name>/manifest.json, via a temporary index."""
+    """HEAD's tree plus the endpoint's Dockerfile at the root, endpoints/<name>/manifest.json and its local_nodes under
+    local_nodes/, via a temporary index."""
     manifest_path = f"endpoints/{name}/manifest.json"
+    with open(os.path.join(PLUGIN_DIR, manifest_path), encoding="utf-8") as f:
+        local_nodes = json.load(f).get("local_nodes", [])
+    files = {}
+    for pack in local_nodes:
+        files.update(await local_node_files(pack))
+    for rel, path in files.items():
+        if os.path.getsize(path) > GITHUB_FILE_LIMIT:
+            raise GitError(f"{rel} is larger than GitHub's 100 MB file limit: leave it out of the copied node pack (e.g. via its .gitignore)")
+    blobs = (await run("git", "hash-object", "-w", "--stdin-paths", stdin="\n".join(files.values()).encode())).split() if files else []
+    index_info = "".join(f"{'100755' if os.access(path, os.X_OK) else '100644'} {blob}\tlocal_nodes/{rel}\n"
+                         for (rel, path), blob in zip(files.items(), blobs))
     blob = await run("git", "hash-object", "-w", "--stdin", stdin=dockerfile.encode())
     with tempfile.TemporaryDirectory() as tmp:
         env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
         await run("git", "read-tree", "HEAD", env=env)
         await run("git", "update-index", "--add", "--cacheinfo", f"100644,{blob},Dockerfile", env=env)
         await run("git", "add", "-f", "--", manifest_path, env=env)  # -f: endpoints/ is ignored on main
+        if index_info:
+            await run("git", "update-index", "--index-info", env=env, stdin=index_info.encode())
         return await run("git", "write-tree", env=env)
 
 
@@ -163,14 +199,15 @@ async def state(name, dockerfile):
     branch = await run("git", "rev-parse", "--abbrev-ref", "HEAD")
     tree = await deploy_tree(name, dockerfile)
     deployed = await deployed_commit(name)
-    # Only the Dockerfile and worker/ shape the image. The rest of the plugin runs locally, and the manifest copy on the
+    # Only the Dockerfile, worker/ and the copied node packs shape the image. The rest of the plugin runs locally, and the manifest copy on the
     # branch is just for restoring an endpoint elsewhere, so changes to them wait for the next real deploy.
     if deployed:
         image_changed = bool(await run("git", "diff", "--name-only", deployed, tree, "--", "Dockerfile"))
+        local_nodes_changed = bool(await run("git", "diff", "--name-only", deployed, tree, "--", "local_nodes"))
         worker_changed = bool(await run("git", "diff", "--name-only", deployed, head, "--", "worker"))
         head_deployed = await is_ancestor(head, deployed)
     else:
-        image_changed = worker_changed = True
+        image_changed = worker_changed = local_nodes_changed = True
         head_deployed = False
     tag, tag_commit = await latest_release(name)
     # Compared with the release, not via the Dockerfile: a plugin update can change the Dockerfile of an unchanged manifest.
@@ -193,6 +230,7 @@ async def state(name, dockerfile):
         "image_changed": image_changed,
         "manifest_changed": manifest_changed,
         "worker_changed": worker_changed,
+        "local_nodes_changed": local_nodes_changed,
         "head_deployed": head_deployed,
         "released": deployed is not None and tag_commit == deployed,
         "other_changes": [path for path in other if not path.startswith("endpoints/")],
@@ -208,7 +246,7 @@ async def release(name, dockerfile):
     """Commit and push cloud/<name> if anything changed, then create the release (with gh) or return a prefilled release page URL."""
     s = await state(name, dockerfile)
     commit = s["deployed"]
-    if s["image_changed"] or s["worker_changed"]:
+    if s["image_changed"] or s["worker_changed"] or s["local_nodes_changed"]:
         parents = ([s["deployed"]] if s["deployed"] else []) + ([] if s["head_deployed"] else [s["head"]])
         message = f"Deploy {name} from {s['branch']} {s['head'][:7]}"
         commit = await run("git", "commit-tree", s["tree"], *(arg for parent in parents for arg in ("-p", parent)), "-m", message)

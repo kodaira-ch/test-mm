@@ -85,7 +85,7 @@ const repoName = (origin) => origin.match(/github\.com[:/](.+?)(\.git)?\/?$/)?.[
 async function publish() {
   const s = releaseStatus;
   const steps = [
-    (s.image_changed || s.worker_changed) && `commit ${cloud.selected}'s Dockerfile and ${s.branch} to the ${s.deploy_branch} branch and push it to ${repoName(s.origin)}`,
+    (s.image_changed || s.worker_changed || s.local_nodes_changed) && `commit ${cloud.selected}'s Dockerfile and ${s.branch} to the ${s.deploy_branch} branch and push it to ${repoName(s.origin)}`,
     s.gh ? `create release ${s.next_release}` : `open GitHub to publish release ${s.next_release}`,
   ].filter(Boolean);
   const other = s.other_changes.length ? `\n\n${s.other_changes.length} uncommitted file(s) on ${s.branch} are not included.` : "";
@@ -197,6 +197,8 @@ async function checkWorkflow() {
   render();
 }
 
+const copyNodePack = (name) => save((m) => { m.local_nodes = [...(m.local_nodes ?? []), name]; });
+
 async function addNodePack(url, knownCommit) {
   try {
     const commit = knownCommit ?? (await request("/cloud/resolve_commit", "POST", { url })).commit;
@@ -276,7 +278,9 @@ function workflowSection() {
   if (!packs.length && !models.length) children.push(el("div", { style: MUTED, textContent: "Everything this workflow lists is in the manifest." }));
   for (const pack of packs) {
     children.push(row(el("span", { textContent: `Node pack ${pack.name}`, style: "flex: 1; font-size: 12px" }),
-      pack.url ? button("Add", () => addNodePack(pack.url, pack.commit)) : el("span", { style: MUTED, textContent: "add its git URL below" })));
+      ...(pack.url ? [button("Add", () => addNodePack(pack.url, pack.commit))] : []),
+      ...(pack.local ? [button("Copy", () => copyNodePack(pack.local))] : []),
+      ...(pack.url || pack.local ? [] : [el("span", { style: MUTED, textContent: "add its git URL below" })])));
   }
   for (const model of models) {
     children.push(row(el("span", { textContent: `${model.directory}/${model.name}`, title: model.url, style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px" }),
@@ -304,19 +308,29 @@ function modelsSection(manifest) {
 
 function nodePacksSection(manifest) {
   const installed = addablePacks;
+  const local = manifest.local_nodes ?? [];
   const children = manifest.custom_nodes.map((node, i) =>
     item(`${fileName(node.url).replace(/\.git$/, "")} @ ${(node.commit ?? "latest").slice(0, 7)}`, node.runtime,
       () => save((m) => toggleRuntime(m.custom_nodes[i])), () => save((m) => m.custom_nodes.splice(i, 1))));
+  children.push(...local.map((name, i) => row(
+    el("span", { textContent: name, title: name, style: "flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px" }),
+    el("span", { textContent: "copied", title: "Copied from your custom_nodes folder with every deploy, uncommitted edits included.", style: MUTED }),
+    button("✕", () => save((m) => m.local_nodes.splice(i, 1)), "textonly"))));
   if (installed.length) {
     const choice = select(installed.map((p) => p.name), installed[0].name);
-    children.push(row(choice, button("Add installed", () => {
-      const pack = installed.find((p) => p.name === choice.value);
-      addNodePack(pack.url, pack.commit);
-    })));
+    const pack = () => installed.find((p) => p.name === choice.value);
+    const add = button("Add from git", () => addNodePack(pack().url, pack().commit));
+    add.title = "The worker clones the pack's repository at the commit you have checked out.";
+    const copy = button("Copy", () => copyNodePack(pack().name));
+    copy.title = "Each deploy copies the pack's files from your custom_nodes folder into the image, uncommitted edits included.";
+    const update = () => { add.disabled = !pack().url; copy.disabled = !pack().copyable; };
+    choice.onchange = update;
+    update();
+    children.push(row(choice, add, copy));
   }
   const url = input({ placeholder: "https://github.com/owner/repo" });
   children.push(row(url, button("Add", () => addNodePack(url.value.trim()))));
-  return section(`Node packs (${manifest.custom_nodes.length})`, ...children);
+  return section(`Node packs (${manifest.custom_nodes.length + local.length})`, ...children);
 }
 
 async function loadBucket() {
@@ -365,12 +379,13 @@ function releaseSection() {
   const s = releaseStatus;
   if (!s) return section("Cloud image", el("div", { style: MUTED, textContent: "Checking…" }));
   if (s.error) return section("Cloud image", el("div", { style: MUTED, textContent: s.error }));
-  const pending = s.image_changed || s.worker_changed || !s.released;
+  const pending = s.image_changed || s.worker_changed || s.local_nodes_changed || !s.released;
   const lines = [`Repository: ${repoName(s.origin)}`, s.release ? `Latest release: ${s.release}` : "No release yet."];
   if (s.manifest_changed) lines.push(`Models, node packs, pip packages or the ComfyUI version changed since ${s.release}.`);
   else if (s.deployed && s.image_changed) lines.push("A plugin update changes how the image is built.");
   if (s.worker_changed && s.deployed) lines.push(`The worker code on ${s.branch} changed since the last deploy.`);
-  if (s.deployed && !s.image_changed && !s.worker_changed && !s.released) lines.push(`The ${s.deploy_branch} branch is ahead of the latest release.`);
+  if (s.local_nodes_changed && s.deployed) lines.push("Copied node packs changed since the last deploy.");
+  if (s.deployed && !s.image_changed && !s.worker_changed && !s.local_nodes_changed && !s.released) lines.push(`The ${s.deploy_branch} branch is ahead of the latest release.`);
   if (!pending) lines.push("The image is up to date.");
   if (s.other_changes.length) lines.push(`${s.other_changes.length} uncommitted file(s) on ${s.branch} won't be included.`);
   const go = button(releasing ? "Working…" : `Deploy & release ${s.next_release}`, publish);
