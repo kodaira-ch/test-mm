@@ -107,14 +107,17 @@ async def run_command(*args):
 
 
 async def install_node_pack(node, constraints):
-    """Clone and pip-install a runtime node pack unless present. Returns whether it was installed now.
+    """Clone and pip-install a runtime node pack unless present at its commit. Returns whether it was installed now.
 
     It is installed as <name>.disabled, which ComfyUI skips, and renamed when done, so a failed install never loads.
+    A folder of that name at another commit, e.g. a copy baked into the image, is replaced.
     """
     path = local_path("custom_nodes", "", node["url"].rstrip("/").rsplit("/", 1)[-1].removesuffix(".git"))
     if os.path.isdir(path):
-        return False
-    print(f"handler - installing runtime node pack {os.path.basename(path)}")
+        head = subprocess.run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        if not node.get("commit") or head == node["commit"]:
+            return False
+    print(f"handler - installing runtime node pack {os.path.basename(path)} at {node.get('commit', 'latest')}")
     staging = path + ".disabled"
     shutil.rmtree(staging, ignore_errors=True)
     try:
@@ -130,6 +133,7 @@ async def install_node_pack(node, constraints):
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+    shutil.rmtree(path, ignore_errors=True)
     os.replace(staging, path)
     return True
 

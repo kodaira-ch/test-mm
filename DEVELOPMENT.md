@@ -60,7 +60,7 @@ Worker details:
 - The manifest's `local_nodes` lists folders or `.py` files in the `custom_nodes` folder holding the plugin. `release.deploy_tree` adds their files under `local_nodes/` on the deploy branch (a git checkout's tracked and unignored files, uncommitted edits included, without Python caches), and the Dockerfile copies them into `/comfyui/custom_nodes/` after everything else but the worker. `local_nodes_changed` compares them with the deployed branch.
 - Runtime entries (`"runtime": true` in the manifest) are left out of the Dockerfile. The local backend sends the ones the prompt uses in the job's `runtime` field: models whose name is an input value, and node packs that provide one of its nodes (`validate.runtime_entries`). Before queueing, the worker:
   - downloads missing models via a `.part` file;
-  - clones missing node packs into `<pack>.disabled`, which ComfyUI's loader skips, and pip-installs their requirements with torch/torchvision/torchaudio pinned to the installed versions;
+  - clones node packs that are missing or at another commit (e.g. a copy baked into the image) into `<pack>.disabled`, which ComfyUI's loader skips, and pip-installs their requirements with torch/torchvision/torchaudio pinned to the installed versions;
   - renames each pack once installed, so a failed install never loads;
   - (re)starts ComfyUI if any pack was installed, while missing models download in parallel.
 

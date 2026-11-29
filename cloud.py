@@ -201,7 +201,10 @@ class CloudRun:
                     if r.status == 413:
                         hint = "Configure a bucket in .env to send larger inputs." if self.s3 is None else "Reduce the workflow or its inputs."
                         return error_response(413, "RunPod refused the job as too large", f"{size.strip()} {hint}")
-                    r.raise_for_status()
+                    if not r.ok:
+                        reason = (await r.text()).strip()[:500] or r.reason
+                        logging.warning(f"Cloud Run: RunPod refused the job with {r.status}: {reason}")
+                        return error_response(502, f"RunPod refused the job ({r.status})", f"{reason}{size}")
                     job_id = (await r.json())["id"]
         except (aiohttp.ClientError, botocore.exceptions.BotoCoreError, botocore.exceptions.ClientError) as e:
             logging.warning(f"Cloud Run: could not submit prompt: {e}")
