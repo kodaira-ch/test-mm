@@ -1,0 +1,22 @@
+# Changelog
+
+What changed in each version, newest first. The Cloud tab shows the sections of a plugin update before you install it, and the new ones once after updating. Each release starts with a line `## <version> (<date>)`.
+
+## 0.3.0 (2026-11-30)
+
+- Release notes: the Cloud tab shows what an available plugin update brings, and what's new once you've updated.
+
+## 0.2.0 (2026-11-30)
+
+- Split, Gather and Rank (distributed) nodes spread one workflow over several jobs: Run puts them into the local queue, Cloud runs them on RunPod workers in parallel.
+- A Split after a Gather runs the work in rounds. Each round can run elsewhere (`run_on`: auto, local or an endpoint) with its own `max_jobs`, e.g. images on small GPUs and the XY plot locally.
+- Rounds start right after the previous one: parts move while the other jobs still run, and a toast shows when they're still on the way.
+- The Cloud button has its own batch count next to it.
+- Node packs can be copied from your custom_nodes folder into the image, uncommitted edits included.
+- Needs one deploy per endpoint that should run Split or Gather.
+
+## 0.1.0 (2026-11-29)
+
+- ☁ Cloud button next to Run: runs the workflow on a RunPod Serverless endpoint, with progress, errors and outputs in your local GUI.
+- Cloud tab: endpoints with their models, node packs and ComfyUI options; Deploy & release; Update plugin; Discard changes; bucket usage.
+- Models and node packs can be baked into the image or installed at runtime.

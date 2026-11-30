@@ -194,6 +194,40 @@ async def upstream_update(branch, head):
     return bool(line) and line.split("\t")[0] != head and not await is_ancestor(line.split("\t")[0], head)
 
 
+def changelog_sections(text):
+    """[{"version", "title", "notes"}] of CHANGELOG.md, newest first. Each release is a section "## <version> (<date>)"."""
+    sections = []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            title = line[3:].strip()
+            sections.append({"version": title.split()[0], "title": title, "notes": []})
+        elif sections:
+            sections[-1]["notes"].append(line)
+    return [{**s, "notes": "\n".join(s["notes"]).strip()} for s in sections]
+
+
+def local_changelog():
+    path = os.path.join(PLUGIN_DIR, "CHANGELOG.md")
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return changelog_sections(f.read())
+
+
+async def upstream_notes(branch):
+    """What an upstream update brings: the CHANGELOG sections HEAD lacks, or, without any, the new commits' subjects."""
+    await run("git", "fetch", "-q", "--no-write-fetch-head", "upstream", f"+refs/heads/{branch}:refs/cloud-run-upstream/{branch}")
+    ref = f"refs/cloud-run-upstream/{branch}"
+    try:
+        theirs = changelog_sections(await run("git", "show", f"{ref}:CHANGELOG.md"))
+    except GitError:  # no changelog upstream yet
+        theirs = []
+    ours = {s["version"] for s in local_changelog()}
+    sections = [s for s in theirs if s["version"] not in ours]
+    commits = [] if sections else (await run("git", "log", "--format=%s", "-n", "30", f"HEAD..{ref}")).splitlines()
+    return {"sections": sections, "commits": commits}
+
+
 async def state(name, dockerfile):
     head = await run("git", "rev-parse", "HEAD")
     branch = await run("git", "rev-parse", "--abbrev-ref", "HEAD")
@@ -325,6 +359,19 @@ def add_routes(routes, manifests):
         current = manifests.load_manifest(name)
         manifests.save_manifest(name, {**released, **{k: current.get(k, "") for k in LOCAL_FIELDS}})
         return web.json_response({"tag": tag})
+
+    @routes.get("/cloud/plugin")
+    async def get_plugin(request):
+        """The plugin's release notes, and those of an upstream update if there is one."""
+        sections = local_changelog()
+        info = {"version": sections[0]["version"] if sections else None, "sections": sections, "upstream": None}
+        try:
+            branch = await run("git", "rev-parse", "--abbrev-ref", "HEAD")
+            if await upstream_update(branch, await run("git", "rev-parse", "HEAD")):
+                info["upstream"] = await upstream_notes(branch)
+        except (GitError, asyncio.TimeoutError) as e:  # offline: the local notes still help
+            logging.info(f"Cloud Run: could not read the upstream release notes: {e}")
+        return web.json_response(info)
 
     @routes.post("/cloud/update")
     async def post_update(request):

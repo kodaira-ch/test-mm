@@ -110,11 +110,22 @@ async function publish() {
   await loadReleaseStatus();
 }
 
+// Release notes as text: changelog sections, or the commit subjects of an update without any.
+function notesText({ sections, commits = [] }) {
+  return sections.map((s) => `${s.title}\n${s.notes}`).join("\n\n") || commits.map((c) => `- ${c}`).join("\n");
+}
+
+function notesView(notes) {
+  return el("div", { style: `${MUTED}; white-space: pre-wrap; max-height: 300px; overflow-y: auto`, textContent: notesText(notes) });
+}
+
 async function updatePlugin() {
   const s = releaseStatus;
+  const upstream = cloud.plugin?.upstream;
+  const whatsNew = upstream ? `\n\nWhat's new:\n${notesText(upstream).slice(0, 1500)}` : "";
   const ok = await app.extensionManager.dialog.confirm({
     title: "Update the plugin",
-    message: `This will pull the plugin update from upstream into ${s.branch}, push ${s.branch} to ${repoName(s.origin)} and restart ComfyUI. Nothing is deployed: after the restart, the Cloud tab shows for each endpoint whether the update changes its image.`,
+    message: `This will pull the plugin update from upstream into ${s.branch}, push ${s.branch} to ${repoName(s.origin)} and restart ComfyUI. Nothing is deployed: after the restart, the Cloud tab shows for each endpoint whether the update changes its image.${whatsNew}`,
   });
   if (!ok) return;
   releasing = true;
@@ -402,7 +413,12 @@ function releaseSection() {
   if (s.upstream_update) {
     const update = button(releasing ? "Working…" : "Update plugin", updatePlugin);
     update.disabled = releasing;
-    children.push(el("div", { style: MUTED, textContent: "A plugin update is available upstream." }), update);
+    children.push(el("div", { style: MUTED, textContent: "A plugin update is available upstream." }));
+    const upstream = cloud.plugin?.upstream;
+    if (upstream && (upstream.sections.length || upstream.commits.length)) {
+      children.push(el("div", { textContent: "What's new", style: "font-size: 12px; font-weight: 600" }), notesView(upstream));
+    }
+    children.push(update);
   }
   return section("Cloud image", ...children);
 }
@@ -410,7 +426,11 @@ function releaseSection() {
 function render() {
   if (!root) return;
   const manifest = cloud.manifest;
-  const content = [endpointSection()];
+  const content = [];
+  if (cloud.unseen.length) {
+    content.push(section(`What's new in Cloud Run ${cloud.plugin.version}`, notesView({ sections: cloud.unseen }), button("Got it", () => cloud.markSeen())));
+  }
+  content.push(endpointSection());
   if (manifest && !creating) {
     content.push(runpodSection(cloud.selected, manifest), workflowSection(), modelsSection(manifest), nodePacksSection(manifest), optionsSection(manifest), bucketSection(), releaseSection());
   }
@@ -435,7 +455,7 @@ app.registerExtension({
           api.fetchApi("/models").then((r) => r.json()).then((f) => f.filter((x) => x !== "custom_nodes" && x !== "configs")),
           cloud.refresh(),
         ]);
-        await Promise.all([checkWorkflow(), loadReleaseStatus(), loadBucket()]);
+        await Promise.all([checkWorkflow(), loadReleaseStatus(), loadBucket(), cloud.loadPluginInfo()]);
       },
       destroy: () => { root = null; },
     });

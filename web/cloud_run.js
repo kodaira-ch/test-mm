@@ -21,6 +21,23 @@ export const cloud = {
   endpoints: [],
   selected: localStorage.getItem("CloudRun.endpoint"),
   running: [],
+  plugin: null,  // the plugin's release notes and those of an upstream update, from /cloud/plugin
+  unseen: [],  // release notes of versions this browser hasn't shown yet, e.g. after Update plugin
+  // Versions are remembered per browser. The first time, everything counts as seen: a fresh install has nothing new.
+  async loadPluginInfo() {
+    const r = await api.fetchApi("/cloud/plugin");
+    if (!r.headers.get("Content-Type")?.includes("application/json")) return;  // plugin updated, ComfyUI not restarted yet
+    this.plugin = await r.json();
+    const known = JSON.parse(localStorage.getItem("CloudRun.knownVersions") ?? "null");
+    if (known === null) this.markSeen();
+    this.unseen = known === null ? [] : this.plugin.sections.filter((s) => !known.includes(s.version));
+    window.dispatchEvent(new CustomEvent("cloud-run:changed"));
+  },
+  markSeen() {
+    localStorage.setItem("CloudRun.knownVersions", JSON.stringify(this.plugin.sections.map((s) => s.version)));
+    this.unseen = [];
+    window.dispatchEvent(new CustomEvent("cloud-run:changed"));
+  },
   async refresh() {
     this.endpoints = await api.fetchApi("/cloud/endpoints").then((r) => r.json());
     if (!this.endpoints.some((e) => e.name === this.selected)) this.selected = this.endpoints[0]?.name ?? null;
@@ -199,5 +216,10 @@ app.registerExtension({
     await cloud.refresh();
     await updateRunning();
     await restoreEndpoints();
+    await cloud.loadPluginInfo();
+    if (cloud.unseen.length) {
+      app.extensionManager.toast.add({ severity: "info", summary: "Cloud Run", life: 8000,
+        detail: `Updated to ${cloud.plugin.version}. The Cloud tab shows what's new.` });
+    }
   },
 });

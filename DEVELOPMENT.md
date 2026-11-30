@@ -196,6 +196,10 @@ A cloud job counts as finished when the worker's final event arrives, not when R
 
 Part files (`.dpart`) are safetensors: tensors under keys, the structure as JSON metadata, so loading never unpickles. Gather only opens `.dpart` files inside the temp or input folder.
 
+## Release notes
+
+`CHANGELOG.md` has one section per release, newest first, starting with `## <version> (<date>)`; the newest section's version is the plugin's version. Add a section, in words for users, to every update they'd notice. `GET /cloud/plugin` returns the local sections and, if upstream has commits HEAD lacks, the upstream sections HEAD's changelog doesn't have (fetched into `refs/cloud-run-upstream/<branch>`), or the new commits' subjects when there are none. The browser remembers the versions it has shown in localStorage (`CloudRun.knownVersions`); on its first load it counts all as seen, so a fresh install shows nothing new.
+
 ## Tests
 
 ```bash
