@@ -80,15 +80,16 @@ def test_check_manifest_rejects_bad_local_nodes(name):
         check_manifest({**MANIFEST, "local_nodes": [name]})
 
 
-def test_setup_commands_after_the_node_packs():
-    manifest = {**MANIFEST, "setup": ["apt-get update && apt-get install -y libegl1", "python custom_nodes/NodePack/install.py"]}
+def test_setup_steps_after_the_node_packs():
+    manifest = {**MANIFEST, "setup": ["apt-get update\n# a system library\napt-get install -y libfoo", "cd custom_nodes/NodePack\npython install.py"]}
     text = dockerfile(manifest)
-    assert "RUN apt-get update && apt-get install -y libegl1\nRUN python custom_nodes/NodePack/install.py\n" in text
-    assert text.index("curl -fsSL") < text.index("custom_nodes/NodePack") < text.index("libegl1") < text.index("COPY worker /worker")
+    assert "RUN apt-get update \\\n && apt-get install -y libfoo\nRUN cd custom_nodes/NodePack \\\n && python install.py\n" in text
+    assert text.index("curl -fsSL") < text.index("git clone -q --depth 1 https://github.com/b/Other/") < text.index("libfoo") < text.index("COPY worker /worker")
     check_manifest(manifest)
+    check_manifest({**manifest, "setup": ["curl -o x 'https://example.com/a#b'"]})  # a quoted # isn't a comment
 
 
-@pytest.mark.parametrize("command", ["echo a\nFROM evil", "echo a \\", "  ", 3])
-def test_setup_commands_stay_single_instructions(command):
+@pytest.mark.parametrize("step", ["echo a \\\necho b", "echo a # note\necho b", "echo 'a", "  \n# only a comment", 3])
+def test_setup_steps_that_would_break(step):
     with pytest.raises(ValueError):
-        check_manifest({**MANIFEST, "setup": [command]})
+        check_manifest({**MANIFEST, "setup": [step]})

@@ -81,6 +81,16 @@ def local_node_layer(name):
     return out if name.endswith(".py") else out + f"RUN if [ -f {req} ]; then pip install -r {req}; fi\n"
 
 
+def setup_lines(step):
+    """The commands of a setup step: its non-empty lines, without whole-line comments."""
+    return [line.strip() for line in step.splitlines() if line.strip() and not line.strip().startswith("#")]
+
+
+def setup_layer(step):
+    """One RUN for a setup step: its lines run in one shell, stopping at the first one that fails."""
+    return "RUN " + " \\\n && ".join(setup_lines(step)) + "\n"
+
+
 def dockerfile(manifest):
     comfyui = manifest["comfyui"]
     out = [HEADER, "\n# Models, one layer each.\nWORKDIR /comfyui/models\n"]
@@ -90,7 +100,7 @@ def dockerfile(manifest):
     if manifest["pip"]:
         out.append("RUN pip install " + " ".join(shlex.quote(p) for p in manifest["pip"]) + "\n")
     if manifest.get("setup"):  # after the node packs, so commands can use their files; models stay cached
-        out += ["\n# Setup commands, one layer each.\n"] + [f"RUN {command}\n" for command in manifest["setup"]]
+        out += ["\n# Setup steps, one layer each.\n"] + [setup_layer(step) for step in manifest["setup"]]
     if manifest.get("local_nodes"):  # after everything else that's slow: editing a copied pack only rebuilds these layers
         out += ["\n# Node packs copied from the local custom_nodes folder.\n"] + [local_node_layer(n) for n in manifest["local_nodes"]]
     out += ["\n", FOOTER]
@@ -130,9 +140,16 @@ def check_manifest(manifest):
     for name in manifest.get("local_nodes", []):
         if not isinstance(name, str) or not LOCAL_NODE.fullmatch(name):
             raise ValueError(f"invalid local node pack {name!r}")
-    for command in manifest.get("setup", []):  # anything goes, as long as it stays one RUN instruction
-        if not isinstance(command, str) or not command.strip() or "\n" in command or "\r" in command or command.rstrip().endswith("\\"):
-            raise ValueError(f"setup commands must be single lines: {command!r}")
+    for step in manifest.get("setup", []):  # anything goes, as long as each line stays one command of the step's RUN
+        if not isinstance(step, str) or not setup_lines(step):
+            raise ValueError(f"empty setup step {step!r}")
+        for line in setup_lines(step):
+            try:
+                comment = shlex.split(line, comments=True) != shlex.split(line)
+            except ValueError:
+                raise ValueError(f"unbalanced quotes in setup command {line!r}") from None
+            if line.endswith("\\") or comment:  # joined into one shell line, both would swallow the commands after them
+                raise ValueError(f"setup commands can't end with \\ or a # comment: {line!r}")
     if not all(isinstance(p, str) for p in manifest.get("pip", [])):
         raise ValueError("pip must be a list of strings")
     if not isinstance(manifest.get("comfy_args", ""), str):

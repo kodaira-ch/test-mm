@@ -345,11 +345,13 @@ function nodePacksSection(manifest) {
 }
 
 function setupSection(manifest) {
-  const commands = el("textarea", { style: `${INPUT}; font-family: monospace; resize: vertical`, rows: 3, value: (manifest.setup ?? []).join("\n"),
-    placeholder: "apt-get update && apt-get install -y libegl1 libfontconfig1" });
+  const commands = el("textarea", { style: `${INPUT}; font-family: monospace; resize: vertical`, rows: 5, value: (manifest.setup ?? []).join("\n\n"),
+    placeholder: "apt-get update\napt-get install -y <package>\n\ncd custom_nodes/<pack>\npython install.py" });
   return section("Image setup", commands,
-    button("Save", () => save((m) => { m.setup = commands.value.split("\n").map((c) => c.trim()).filter(Boolean); })),
-    el("div", { style: MUTED, textContent: "Shell commands run while the image is built, one per line, after the node packs are installed, e.g. system libraries a node pack needs. Each line is its own layer; the models stay cached. Changes need a deploy." }));
+    button("Save", () => save((m) => { m.setup = commands.value.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean); })),
+    el("div", { style: MUTED, textContent: "Shell commands run as root while the image is built, after the node packs are installed. " +
+      "The lines of a step run in one shell and stop at the first failure; a blank line starts the next step, its own layer. " +
+      "Lines starting with # are comments. The models stay cached; changes need a deploy." }));
 }
 
 async function loadBucket() {
