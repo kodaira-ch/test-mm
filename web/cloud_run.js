@@ -53,14 +53,16 @@ api.fetchApi = (route, options) => {
   return fetchApi(route, options);
 };
 
-const runOnCloud = () => app.queuePrompt(CLOUD, 1);
+// The Run widget's batch count lives in a store extensions can't read, so the Cloud button has its own.
+let batchCount = Math.max(1, Number.parseInt(localStorage.getItem("CloudRun.batchCount")) || 1);
+const runOnCloud = () => app.queuePrompt(CLOUD, batchCount);
 const openSidebar = () => app.extensionManager.command.execute(`Workspace.ToggleSidebarTab.${SIDEBAR_ID}`);
 
 // The cloud Run group lives in the frontend's Run widget, next to its interrupt button, so it moves and docks with it.
 const label = el("span");
 const runButton = el("button", { type: "button", title: "Run in the cloud (Alt+Enter)", onclick: runOnCloud },
   el("i", { className: "pi pi-cloud-upload", style: "font-size: 14px" }), label);
-const menuButton = el("button", { type: "button", title: "Cloud endpoint", onclick: () => toggleMenu() });
+const menuButton = el("button", { type: "button", title: "Cloud endpoint and runs per click", onclick: () => toggleMenu() });
 const group = el("div", {}, runButton, menuButton);
 const cancelButton = el("button", { type: "button", title: "Cancel running cloud jobs", onclick: () => api.fetchApi("/cloud/cancel", { method: "POST" }) },
   el("i", { className: "icon-[lucide--x] size-4" }));
@@ -78,7 +80,7 @@ function sync() {
   setIfChanged(runButton, "className", run.className);
   setIfChanged(menuButton, "className", trigger.className);
   setIfChanged(menuButton, "innerHTML", trigger.innerHTML);
-  setIfChanged(label, "textContent", cloud.selected ? `Cloud · ${cloud.selected}` : "Cloud");
+  setIfChanged(label, "textContent", (cloud.selected ? `Cloud · ${cloud.selected}` : "Cloud") + (batchCount > 1 ? ` ×${batchCount}` : ""));
   setIfChanged(cancelButton, "className", `${BUTTON} ${cloud.running.length ? VARIANT.destructive : VARIANT.secondary} size-8 rounded-lg`);
   setIfChanged(cancelButton, "disabled", !cloud.running.length);
   const interrupt = [...row.children].find((child) => child.contains(run))?.nextElementSibling;
@@ -110,7 +112,19 @@ function toggleMenu() {
     const missingId = endpoint.manifest.endpoint_id ? "" : "  (no endpoint ID)";
     menu.append(menuItem(`${mark}${endpoint.name}${missingId}`, () => cloud.select(endpoint.name)));
   }
-  menu.append(el("div", { style: "height: 1px; margin: 4px 0; background: var(--border-color)" }), menuItem("Manage endpoints…", openSidebar));
+  const count = el("input", {
+    type: "number", min: 1, value: batchCount, title: "Each run is its own RunPod job; seeds set to randomize or increment change between them",
+    style: "width: 64px; background: var(--comfy-input-bg); color: var(--input-text); border: 1px solid var(--border-color); border-radius: 6px; padding: 2px 6px",
+  });
+  count.oninput = () => {
+    batchCount = Math.max(1, Math.floor(count.valueAsNumber) || 1);
+    localStorage.setItem("CloudRun.batchCount", batchCount);
+    sync();
+  };
+  count.onkeydown = (e) => e.key === "Enter" && closeMenu();
+  const divider = () => el("div", { style: "height: 1px; margin: 4px 0; background: var(--border-color)" });
+  menu.append(divider(), el("label", { style: "display: flex; align-items: center; justify-content: space-between; padding: 2px 10px; font-size: 13px" }, "Runs per click", count),
+    divider(), menuItem("Manage endpoints…", openSidebar));
   document.body.append(menu);
 }
 document.addEventListener("pointerdown", (e) => {

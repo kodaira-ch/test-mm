@@ -59,7 +59,7 @@ The other lines in `.env` are for an optional bucket; leave them empty for now. 
 
 ## Running
 
-Press **☁ Cloud · endpoint** (showing the selected endpoint) next to the Run button, or **Alt+Enter**. Its arrow picks the endpoint, and its ✕ cancels running cloud jobs. The run shows up in the queue like a local one, and outputs are saved to your local `output/` folder. You can run locally and in the cloud at the same time.
+Press **☁ Cloud · endpoint** (showing the selected endpoint) next to the Run button, or **Alt+Enter**. Its arrow picks the endpoint and sets **Runs per click**, Cloud's batch count, which is separate from Run's. Each run is its own RunPod job, and seeds set to randomize or increment change between them, as with Run. How many run in parallel depends on the endpoint's max workers in RunPod: with 1, they run one after another on a warm worker; with more, extra workers start, each with its own cold start. Its ✕ cancels running cloud jobs. The run shows up in the queue like a local one, and outputs are saved to your local `output/` folder. You can run locally and in the cloud at the same time.
 
 Model dropdowns also list the models of your cloud endpoints, so you can pick them without having them locally. A local Run with such a model reports it as missing.
 
