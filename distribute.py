@@ -11,6 +11,7 @@ import copy
 import functools
 import json
 import logging
+import time
 import uuid
 
 SPLIT, GATHER, RANK = "DistributedSplit", "DistributedGather", "DistributedRank"
@@ -200,23 +201,35 @@ class DistributedRun:
       submit(prompt, targets, inputs) -> job with .prompt_id and .number; raises BackendError
       wait(job) -> (succeeded, {gather node id: part reference})
       cancel(job)
-      load_args(part references from any backend) -> (paths Gather loads, extra job inputs); async, may fetch the parts
+      prefetch(part reference from any backend) -> its own reference; async, moves the part to this backend
+      load_args(own part references) -> (paths Gather loads, extra job inputs)
       cleanup(run_id)
     `default` is the place of rounds set to auto. `notify(message)` reports a run that stopped after its first round,
-    when no request is left to answer."""
+    when no request is left to answer; `progress(message or None)` shows or ends a wait for parts between rounds."""
 
-    def __init__(self, backends, default, plan, notify):
+    def __init__(self, backends, default, plan, notify, progress):
         self.backends = backends
         self.default = default
         self.plan = plan
         self.notify = notify
+        self.progress = progress
         self.run_id = uuid.uuid4().hex[:12]
         self.running = []
+        self.fetching = {}  # (round index, Gather, rank) -> task moving that part to the round's backend
         self.cancelled = False
         self.task = None
 
+    def place(self, rnd):
+        return self.default if rnd.run_on == "auto" else rnd.run_on
+
     def backend(self, rnd):
-        return self.backends[self.default if rnd.run_on == "auto" else rnd.run_on]
+        return self.backends[self.place(rnd)]
+
+    def prefetch(self, after, gather, rank, ref):
+        """Start moving a part to every later round that reads it, as soon as its job is done."""
+        for later in self.plan.rounds[after + 1:]:
+            if gather in later.loads:
+                self.fetching[(later.index, gather, rank)] = asyncio.ensure_future(self.backend(later).prefetch(ref))
 
     async def start(self):
         """Validate every round, then submit the first. Returns the first job; raises BackendError."""
@@ -231,9 +244,20 @@ class DistributedRun:
 
     async def submit(self, rnd, parts):
         backend = self.backend(rnd)
+        keys = [(rnd.index, g, rank) for g in rnd.loads for rank in sorted(parts.get(g, {}))]
+        pending = [self.fetching[k] for k in keys if not self.fetching[k].done()]
+        if pending:
+            number = self.plan.rounds.index(rnd) + 1
+            self.progress(f"Round {number} of {len(self.plan.rounds)}: moving {len(pending)} part(s) to {self.place(rnd)}")
+            started = time.monotonic()
+            try:
+                await asyncio.gather(*pending)
+            finally:
+                self.progress(None)
+            logging.info(f"Cloud Run: waited {time.monotonic() - started:.1f}s for {len(pending)} part(s) of round {number}")
         load_paths, inputs = {}, []
         for g in rnd.loads:
-            load_paths[g], extra = await backend.load_args([parts[g][rank] for rank in sorted(parts.get(g, {}))])
+            load_paths[g], extra = backend.load_args([self.fetching[(rnd.index, g, rank)].result() for rank in sorted(parts.get(g, {}))])
             inputs += extra
         self.running = []
         for rank in range(rnd.jobs):
@@ -273,11 +297,15 @@ class DistributedRun:
                             return
                         for g, ref in job_parts.items():
                             parts.setdefault(g, {})[rank] = ref
+                            self.prefetch(i, g, rank, ref)
         except Exception:
             logging.exception("Cloud Run: distributed run failed")
             await self.cancel()
             self.notify("The distributed run failed; see the ComfyUI log.")
         finally:
+            for task in self.fetching.values():
+                task.cancel()
+            await asyncio.gather(*self.fetching.values(), return_exceptions=True)
             for backend in set(self.backends.values()):
                 await backend.cleanup(self.run_id)
 

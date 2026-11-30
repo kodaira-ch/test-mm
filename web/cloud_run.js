@@ -173,6 +173,12 @@ api.addEventListener("status", updateRunning);
 // A distributed run that stopped after its first round has no request left to answer with the error.
 api.addEventListener("cloud_run_distributed", (e) =>
   app.extensionManager.toast.add({ severity: "error", summary: "Distributed run", detail: e.detail.message, life: 10000 }));
+// Between rounds, while the previous round's parts move to where the next one runs.
+let transferToast = null;
+api.addEventListener("cloud_run_transfer", (e) => {
+  if (transferToast !== null) app.extensionManager.toast.dismiss(transferToast);
+  transferToast = e.detail.message ? app.extensionManager.toast.loading("Distributed run", { description: e.detail.message }) : null;
+});
 
 // Endpoints that are deployed but missing here, e.g. in a fresh clone, come back from their cloud/<name> branches.
 async function restoreEndpoints() {

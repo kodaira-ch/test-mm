@@ -120,7 +120,8 @@ async def post_distribute(request):
                                                     "details": "", "extra_info": {}}, "node_errors": choosing}, status=400)
             backends[place] = CloudBackend(cloud, {**json_data, "cloud_endpoint": place})
         client_id = json_data.get("client_id")
-        run = DistributedRun(backends, default, plan, lambda message: server.send_sync("cloud_run_distributed", {"message": message}, client_id))
+        run = DistributedRun(backends, default, plan, lambda message: server.send_sync("cloud_run_distributed", {"message": message}, client_id),
+                             lambda message: server.send_sync("cloud_run_transfer", {"message": message}, client_id))
         job = await run.start()
     except PlanError as e:
         return web.json_response({"error": {"type": "prompt_outputs_failed_validation", "message": "The distributed workflow can't be split",

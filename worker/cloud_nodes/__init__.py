@@ -14,6 +14,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 from .parts import batch_size, concat_batches, load_part, rank_range, save_part, slice_batch
 
 CATEGORY = "utils/distributed"
+INTERNAL = {"socketless": True, "extra_dict": {"hidden": True}}  # set per job by the Cloud Run plugin, not shown on the node
 RUN_ON_TOOLTIP = "Where this round's jobs run. auto: where the run was started, local for Run, the selected endpoint for Cloud."
 
 
@@ -48,7 +49,7 @@ class DistributedSplit(io.ComfyNode):
                 io.Combo.Input("split", options=["list", "batch"],
                                tooltip="list: split the items of a list. batch: split one image, mask, latent or audio batch by its batch dimension."),
                 io.Combo.Input("run_on", options=run_on_options(), tooltip=RUN_ON_TOOLTIP),
-                io.Int.Input("rank", default=-1, min=-1, advanced=True, tooltip="Set per job by the Cloud Run plugin; -1 passes all values through."),
+                io.Int.Input("rank", default=-1, min=-1, **INTERNAL),  # -1 passes all values through
             ],
             outputs=[io.MatchType.Output(values, id="values", is_output_list=True)],
         )
@@ -86,8 +87,8 @@ class DistributedGather(io.ComfyNode):
                 io.MatchType.Input("values", values, optional=True),
                 io.Combo.Input("run_on", options=run_on_options(),
                                tooltip="Where the nodes after this Gather run, if no Split decides it. auto: where the run was started."),
-                io.Combo.Input("mode", options=["passthrough", "store", "load"], advanced=True, tooltip="Set per job by the Cloud Run plugin."),
-                io.String.Input("parts", default="", advanced=True, tooltip="Set per job by the Cloud Run plugin."),
+                io.Combo.Input("mode", options=["passthrough", "store", "load"], **INTERNAL),
+                io.String.Input("parts", default="", **INTERNAL),
             ],
             outputs=[io.MatchType.Output(values, id="values", is_output_list=True)],
         )
@@ -126,8 +127,8 @@ class DistributedRank(io.ComfyNode):
             description="This job's number and the number of jobs of a distributed run, e.g. to give each job its own seed. "
                         "0 and 1 when the workflow isn't split.",
             inputs=[
-                io.Int.Input("rank", default=0, min=0, advanced=True, tooltip="Set per job by the Cloud Run plugin."),
-                io.Int.Input("world_size", default=1, min=1, advanced=True, tooltip="Set per job by the Cloud Run plugin."),
+                io.Int.Input("rank", default=0, min=0, **INTERNAL),
+                io.Int.Input("world_size", default=1, min=1, **INTERNAL),
             ],
             outputs=[io.Int.Output("rank"), io.Int.Output("world_size")],
         )

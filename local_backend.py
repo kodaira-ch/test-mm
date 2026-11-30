@@ -75,14 +75,10 @@ class LocalBackend:
         if any(item[1] == job.prompt_id for item in running):
             nodes.interrupt_processing()
 
-    async def load_args(self, refs):
-        paths = []
-        for ref in refs:
-            paths.append(f"{ref['temp'] if 'temp' in ref else await self.fetch(ref)} [temp]")
-        return paths, []
-
-    async def fetch(self, ref):
+    async def prefetch(self, ref):
         """A part of a cloud round, from the bucket or inline, saved under the temp folder like a local one."""
+        if "temp" in ref:
+            return ref
         temp = os.path.realpath(folder_paths.get_temp_directory())
         path = os.path.realpath(os.path.join(temp, ref["path"]))
         if os.path.commonpath((temp, path)) != temp:
@@ -97,7 +93,10 @@ class LocalBackend:
                 with open(path, "wb") as f:
                     async for chunk in r.content.iter_chunked(1 << 20):
                         f.write(chunk)
-        return ref["path"]
+        return {"temp": ref["path"]}
+
+    def load_args(self, refs):
+        return [f"{ref['temp']} [temp]" for ref in refs], []
 
     async def cleanup(self, run_id):
         await asyncio.to_thread(shutil.rmtree, os.path.join(folder_paths.get_temp_directory(), "distributed", run_id), ignore_errors=True)

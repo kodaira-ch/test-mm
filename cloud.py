@@ -72,6 +72,7 @@ class CloudJob:
         self.parts = {}  # Gather node -> its part as a job input for the next round of a distributed run
         self.part_keys = []  # bucket keys of those parts
         self.number = None
+        self.ended = False  # the worker sent the prompt's final event; RunPod marks the job COMPLETED a few seconds later
         self.succeeded = False
         self.task = None
 
@@ -267,6 +268,7 @@ class CloudRun:
                 job.error_node = (node_id, node_errors[node_id]["class_type"])
             return
         if kind == "executing" and data.get("node") is None:
+            job.ended = True
             return  # sent by finish(), after the history entry exists, like a local run
         if kind == "executed":
             output = dict(data.get("output") or {})
@@ -312,14 +314,15 @@ class CloudRun:
                 for chunk in body.get("stream", []):
                     for event in chunk["output"]:
                         await self.replay(session, job, event)
-                if body["status"] in TERMINAL and not body.get("stream"):
+                if job.ended or (body["status"] in TERMINAL and not body.get("stream")):
                     break
                 await asyncio.sleep(POLL_SECONDS)
-            if body["status"] != "COMPLETED":
+            status = "COMPLETED" if job.ended else body["status"]  # the worker only cleans up after its final event
+            if status != "COMPLETED":
                 async with session.get(f"{RUNPOD_API}/{job.endpoint_id}/status/{job.job_id}", headers=self.headers) as r:
-                    status = await r.json()
-                job.error = str(status.get("error") or f"Cloud job ended with status {body['status']}.")
-            job.status = body["status"]
+                    details = await r.json()
+                job.error = str(details.get("error") or f"Cloud job ended with status {status}.")
+            job.status = status
 
     async def follow(self, job):
         try:
@@ -429,15 +432,17 @@ class CloudBackend:
         if job.prompt_id in self.cloud.jobs:
             await self.cloud.cancel(job.prompt_id)
 
-    async def load_args(self, refs):
-        """Parts become job inputs, which the worker puts into its input folder. Parts of local rounds are uploaded first."""
-        inputs = []
-        for ref in refs:
-            if "temp" in ref:
-                ref, key = await asyncio.to_thread(self.cloud.part_input, ref["temp"])
-                self.keys += [key] if key else []
-            inputs.append(ref)
-        return [ref["path"] for ref in inputs], inputs
+    async def prefetch(self, ref):
+        """Parts of local rounds are uploaded to the bucket, or inlined; cloud parts work on any endpoint as they are."""
+        if "temp" not in ref:
+            return ref
+        ref, key = await asyncio.to_thread(self.cloud.part_input, ref["temp"])
+        self.keys += [key] if key else []
+        return ref
+
+    def load_args(self, refs):
+        """Parts become job inputs, which the worker puts into its input folder."""
+        return [ref["path"] for ref in refs], refs
 
     async def cleanup(self, run_id):
         if self.cloud.s3 is not None and self.keys:

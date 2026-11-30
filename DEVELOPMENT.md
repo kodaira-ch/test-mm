@@ -190,7 +190,9 @@ Backends:
 - **Local** (`local_backend.py`): queues like core `/prompt` and reads results from the history. Parts stay in the temp folder and are loaded as `… [temp]`.
 - **Cloud** (`CloudBackend` in `cloud.py`): submits through the same `submit_job` as `/cloud/prompt`. `replay` keeps a Gather's `distributed_parts` files out of the output folder and passes them to the next round as job `inputs` (bucket URL or base64). The worker deletes its part files once sent; the client deletes them from the bucket after the run.
 
-Part references are `{"temp": path}` from the local backend and `{"path", "url" | "data"}` from a cloud one. `load_args` takes both: the local backend downloads cloud parts into its temp folder, the cloud backend uploads local parts to the bucket under `inputs/distributed/…` (or sends them inline). Cloud parts go to another endpoint unchanged.
+Part references are `{"temp": path}` from the local backend and `{"path", "url" | "data"}` from a cloud one. As soon as a job finishes, `prefetch` moves each of its parts to the backend of every later round that reads it, in parallel with the round's other jobs: the local backend downloads cloud parts into its temp folder, the cloud backend uploads local parts to the bucket under `inputs/distributed/…` (or inlines them). Cloud parts go to another endpoint unchanged. If parts are still moving when a round could start, a `cloud_run_transfer` event shows a loading toast until they're there, and the log says how long it waited.
+
+A cloud job counts as finished when the worker's final event arrives, not when RunPod marks it COMPLETED, which comes a few seconds later.
 
 Part files (`.dpart`) are safetensors: tensors under keys, the structure as JSON metadata, so loading never unpickles. Gather only opens `.dpart` files inside the temp or input folder.
 
