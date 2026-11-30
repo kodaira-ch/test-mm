@@ -64,7 +64,7 @@ class Plan:
         self.prompt = prompt
         self.rounds = rounds
         self.round_of = round_of
-        self.join = join  # Gather -> "list" or "batch", from its Splits
+        self.join = join  # Gather -> how to join its parts: {"split": list or batch, "assign", "num_jobs"}, from its Splits
 
 
 def plan_rounds(prompt, is_output_node, partial_targets=None):
@@ -126,13 +126,15 @@ def plan_rounds(prompt, is_output_node, partial_targets=None):
     join = {}
     for g in gathers:
         own = splits_of(g)
-        modes = {prompt[s]["inputs"].get("split", "list") for s in own}
+        modes = {(prompt[s]["inputs"].get("split", "list"), prompt[s]["inputs"].get("assign", "interleaved")) for s in own}
         if not own:
             errors[g] = error(g, "Collect needs a Distribute before it", "Connect it to values that come from a Distribute.")
         elif len(modes) > 1:
-            errors[g] = error(g, "The Distribute nodes before this Collect split in different ways", "Use the same split (list or batch) on all of them.")
+            errors[g] = error(g, "The Distribute nodes before this Collect share out their values in different ways",
+                              "Use the same split (list or batch) and assign on all of them.")
         else:
-            join[g] = modes.pop()
+            split, assign = modes.pop()
+            join[g] = {"split": split, "assign": assign, "num_jobs": next(iter(jobs.get(round_of(g), {None: 1}).values()))}
     if errors:
         raise PlanError(errors)
 
@@ -193,7 +195,9 @@ def job_prompt(plan, rnd, rank, run_id, load_paths):
             inputs["store_part"] = part_file(run_id, node_id, rank)
         elif node["class_type"] == GATHER and node_id in rnd.loads:
             # Nothing before an earlier Gather runs again: it only reads the parts.
-            node["inputs"] = {"run_on": "auto", "load_parts": json.dumps({"files": load_paths[node_id], "join": plan.join[node_id]})}
+            join = plan.join[node_id]
+            node["inputs"] = {"run_on": "auto", "load_parts": json.dumps({**load_paths[node_id], "num_jobs": join["num_jobs"],
+                                                                          "join": join["split"], "assign": join["assign"]})}
     needed, stack = set(), list(rnd.targets(rank))
     while stack:
         node_id = stack.pop()
@@ -242,7 +246,7 @@ class DistributedRun:
     async def start(self):
         """Validate every round, then submit the first. Returns the first job; raises BackendError."""
         for rnd in self.plan.rounds:
-            prompt = job_prompt(self.plan, rnd, 0, self.run_id, {g: [] for g in rnd.loads})
+            prompt = job_prompt(self.plan, rnd, 0, self.run_id, {g: {"files": [], "jobs": []} for g in rnd.loads})
             ok, error, node_errors = await self.backend(rnd).validate(prompt, rnd.targets(0))
             if not ok:
                 raise BackendError(error, node_errors)
@@ -265,7 +269,9 @@ class DistributedRun:
             logging.info(f"Cloud Run: waited {time.monotonic() - started:.1f}s for {len(pending)} part(s) of round {number}")
         load_paths, inputs = {}, []
         for g in rnd.loads:
-            load_paths[g], extra = backend.load_args([self.fetching[(rnd.index, g, rank)].result() for rank in sorted(parts.get(g, {}))])
+            jobs = sorted(parts.get(g, {}))  # jobs without items stored nothing
+            files, extra = backend.load_args([self.fetching[(rnd.index, g, job)].result() for job in jobs])
+            load_paths[g] = {"files": files, "jobs": jobs}
             inputs += extra
         self.running = []
         for rank in range(rnd.jobs):

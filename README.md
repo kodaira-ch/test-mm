@@ -69,8 +69,13 @@ Before anything is sent, the workflow is checked against the endpoint's manifest
 
 Three nodes under **utils → distributed** spread one workflow over several jobs:
 
-- **Distribute** takes a list, or one image, mask, latent or audio batch (`split: batch`), and gives each job its slice. `max_jobs` sets how many jobs; with more jobs than items, the extra jobs do nothing.
-- **Collect** joins the slices of all jobs again, in their original order. The nodes after it run once.
+- **Distribute** takes up to four lists (`values_a` … `values_d`), or one image, mask, latent or audio batch each (`split: batch`), and gives each job its share. Lists distributed together must have the same length, so their items stay paired; use more Distribute nodes in the same round for more lists, or lists of different lengths. `max_jobs` sets how many jobs; with more jobs than items, the extra jobs do nothing.
+- **Collect** joins what all jobs produced, up to four values at once, in the original order. The nodes after it run once.
+- **assign** on Distribute sets how the items are shared out:
+  - **interleaved** (default): job 0 gets items 0, N, 2N, …, job 1 gets 1, N+1, …. Every job gets a mix from start to end, which balances the work when it grows along the list, e.g. step counts or sizes that increase towards the end of an XY grid.
+  - **contiguous**: each job gets one block (10 items over 4 jobs: 3, 3, 2, 2). Better when the items load different models or LoRAs: each job then loads fewer of them, and a warm worker can reuse what it already loaded.
+
+  Collect restores the original order either way. For interleaved it needs one result per item from the nodes in between; if they change the number of items, it says so, and contiguous joins the jobs' results one after another.
 - **Job Index** outputs `job_index` (0, 1, 2, …) and `num_jobs` of its round, e.g. to give each job its own seed. Without it, every job uses the same seeds, so the result is the same as running the workflow as one prompt.
 
 **Run** puts the jobs into the local queue, one after another, which is handy for trying a workflow out. **☁ Cloud** runs them as RunPod jobs, in parallel up to the endpoint's max workers. Nothing ever falls back to another place: if a round can't run where it should, the run fails.

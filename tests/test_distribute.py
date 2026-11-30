@@ -56,8 +56,8 @@ def test_job_prompts():
     first = job_prompt(p, p.rounds[0], 2, "run", {})
     assert first["2"]["inputs"]["job_index"] == 2 and "6" not in first  # the later Split isn't part of this round's jobs
     assert first["5"]["inputs"]["store_part"] == "distributed/run/5/2.dpart"
-    second = job_prompt(p, p.rounds[1], 1, "run", {"5": ["a [temp]", "b [temp]"]})
-    assert second["5"]["inputs"] == {"run_on": "auto", "load_parts": json.dumps({"files": ["a [temp]", "b [temp]"], "join": "list"})}
+    second = job_prompt(p, p.rounds[1], 1, "run", {"5": {"files": ["a [temp]", "b [temp]"], "jobs": [0, 2]}})
+    assert second["5"]["inputs"] == {"run_on": "auto", "load_parts": json.dumps({"files": ["a [temp]", "b [temp]"], "jobs": [0, 2], "num_jobs": 3, "join": "list", "assign": "interleaved"})}
     assert second["6"]["inputs"]["job_index"] == 1 and "store_part" in second["8"]["inputs"]
     assert "job_index" not in p.prompt["2"]["inputs"]  # the original prompt is untouched
 
@@ -68,12 +68,14 @@ def test_rank_node():
     p = plan(prompt)
     assert p.rounds[0].targets(1) == ["5", "7"]  # an output using the rank runs in every job
     assert job_prompt(p, p.rounds[0], 2, "run", {})["3"]["inputs"] == {"job_index": 2, "num_jobs": 3}
-    assert "3" not in job_prompt(p, p.rounds[1], 0, "run", {"5": []})  # the last round doesn't use the rank
+    assert "3" not in job_prompt(p, p.rounds[1], 0, "run", {"5": {"files": [], "jobs": []}})  # the last round doesn't use the rank
 
 
 def test_batch_join_comes_from_the_split():
     prompt = {"1": node("Load"), "2": split("1", mode="batch"), "3": gather("2"), "4": node("Save", images=["3", 0])}
-    assert plan(prompt).join == {"3": "batch"}
+    assert plan(prompt).join == {"3": {"split": "batch", "assign": "interleaved", "num_jobs": 3}}
+    prompt["2"]["inputs"]["assign"] = "contiguous"
+    assert plan(prompt).join["3"]["assign"] == "contiguous"
 
 
 def test_partial_targets_limit_outputs():
@@ -87,7 +89,7 @@ def test_partial_targets_limit_outputs():
     (lambda p: p["9"]["inputs"].update(extra=["3", 0]), "9", "after a Collect"),
     (lambda p: p.update({"11": gather("1")}), "11", "needs a Distribute"),
     (lambda p: p.update({"11": split("3")}), "11", "without a Collect"),
-    (lambda p: p.update({"11": split("1", mode="batch"), "12": node("Mix", a=["3", 0], b=["11", 0]), "13": gather("12")}), "13", "different ways"),
+    (lambda p: p.update({"11": split("1", mode="batch"), "12": node("Mix", a=["3", 0], b=["11", 0]), "13": gather("12")}), "13", "in different ways"),
 ])
 def test_errors(change, bad, message):
     prompt = two_rounds()
@@ -105,7 +107,7 @@ def test_max_jobs_per_round():
     prompt["12"] = node(RANK)
     prompt["7"]["inputs"]["seed"] = ["12", 0]
     p = plan(prompt)
-    assert job_prompt(p, p.rounds[1], 1, "run", {"5": []})["12"]["inputs"] == {"job_index": 1, "num_jobs": 2}
+    assert job_prompt(p, p.rounds[1], 1, "run", {"5": {"files": [], "jobs": []}})["12"]["inputs"] == {"job_index": 1, "num_jobs": 2}
 
 
 def test_run_on():
@@ -133,8 +135,8 @@ def test_run_on_conflict():
 def test_jobs_only_get_the_nodes_they_need():
     p = plan(two_rounds())
     assert set(job_prompt(p, p.rounds[0], 1, "run", {})) == {"1", "2", "3", "4", "5"}  # rank 1: no shared save "10"
-    assert set(job_prompt(p, p.rounds[1], 0, "run", {"5": []})) == {"1", "5", "6", "7", "8"}  # nothing before Gather 5 but the model
-    assert set(job_prompt(p, p.rounds[2], 0, "run", {"8": []})) == {"8", "9"}
+    assert set(job_prompt(p, p.rounds[1], 0, "run", {"5": {"files": [], "jobs": []}})) == {"1", "5", "6", "7", "8"}  # nothing before Gather 5 but the model
+    assert set(job_prompt(p, p.rounds[2], 0, "run", {"8": {"files": [], "jobs": []}})) == {"8", "9"}
 
 
 def test_gather_then_run_on_conflict_names_both():
@@ -150,4 +152,4 @@ def test_a_loaded_gather_needs_nothing_before_it():
     prompt = two_rounds()
     prompt["5"]["inputs"]["stray"] = ["1", 0]  # e.g. an old connection to an input the node no longer has
     p = plan(prompt)
-    assert set(job_prompt(p, p.rounds[2], 0, "run", {"8": []})) == {"8", "9"}
+    assert set(job_prompt(p, p.rounds[2], 0, "run", {"8": {"files": [], "jobs": []}})) == {"8", "9"}

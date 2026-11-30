@@ -6,22 +6,33 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("safetensors")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "worker", "cloud_nodes"))
-from parts import batch_size, concat_batches, load_part, rank_range, save_part, slice_batch  # noqa: E402
+from parts import batch_size, job_positions, join_batches, join_lists, load_part, save_part, slice_batch  # noqa: E402
 
 
-def test_rank_ranges_cover_everything_in_order():
-    assert [rank_range(10, r, 4) for r in range(4)] == [(0, 3), (3, 6), (6, 8), (8, 10)]
-    assert [rank_range(2, r, 4) for r in range(4)] == [(0, 1), (1, 2), (2, 2), (2, 2)]
+def test_job_positions_cover_everything():
+    assert [list(job_positions(10, j, 4, "contiguous")) for j in range(4)] == [[0, 1, 2], [3, 4, 5], [6, 7], [8, 9]]
+    assert [list(job_positions(10, j, 4, "interleaved")) for j in range(4)] == [[0, 4, 8], [1, 5, 9], [2, 6], [3, 7]]
+    assert [list(job_positions(2, j, 4, "interleaved")) for j in range(4)] == [[0], [1], [], []]
 
 
+@pytest.mark.parametrize("assign", ["interleaved", "contiguous"])
+def test_lists_join_in_the_original_order(assign):
+    items = list(range(11))
+    parts = [items[slice(r.start, r.stop, r.step)] for r in (job_positions(11, j, 4, assign) for j in range(4))]
+    assert join_lists(parts, [0, 1, 2, 3], 4, assign) == items
+    few = [[0], [1]]  # 2 items over 4 jobs: jobs 2 and 3 had nothing and stored no part
+    assert join_lists(few, [0, 1], 4, assign) == [0, 1]
+
+
+@pytest.mark.parametrize("assign", ["interleaved", "contiguous"])
 @pytest.mark.parametrize("item", [
     torch.rand(5, 8, 8, 3),
     {"samples": torch.rand(5, 4, 8, 8), "batch_index": [0, 1, 2, 3, 4], "noise_mask": torch.rand(1, 1, 8, 8)},
     {"waveform": torch.rand(5, 2, 100), "sample_rate": 44100},
 ])
-def test_batch_slices_join_to_the_original(item):
-    slices = [slice_batch(item, *rank_range(batch_size(item), r, 3)) for r in range(3)]
-    joined = concat_batches(slices)
+def test_batches_join_in_the_original_order(item, assign):
+    parts = [[slice_batch(item, job_positions(batch_size(item), j, 3, assign))] for j in range(3)]
+    joined = join_batches(parts, [0, 1, 2], 3, assign)[0]
     if isinstance(item, torch.Tensor):
         assert torch.equal(joined, item)
         return
@@ -33,9 +44,15 @@ def test_batch_slices_join_to_the_original(item):
         assert joined["sample_rate"] == 44100
 
 
+def test_interleaved_order_needs_one_result_per_item():
+    with pytest.raises(ValueError, match="contiguous"):
+        join_lists([[0, 0, 2, 2], [1, 1]], [0, 1], 2, "interleaved")  # job 0 doubled its items
+    assert join_lists([[0, 0, 2, 2], [1, 1]], [0, 1], 2, "contiguous") == [0, 0, 2, 2, 1, 1]
+
+
 def test_slices_are_copies():
     batch = torch.rand(4, 2)
-    assert slice_batch(batch, 0, 2).untyped_storage().data_ptr() != batch.untyped_storage().data_ptr()
+    assert slice_batch(batch, range(0, 2)).untyped_storage().data_ptr() != batch.untyped_storage().data_ptr()
 
 
 def test_part_round_trip(tmp_path):

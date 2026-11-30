@@ -10,11 +10,15 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 
-def rank_range(count, rank, world_size):
-    """The contiguous [start, stop) of `count` items that `rank` gets: 10 over 4 ranks is 3, 3, 2, 2."""
-    base, extra = divmod(count, world_size)
-    start = rank * base + min(rank, extra)
-    return start, start + base + (rank < extra)
+def job_positions(count, job_index, num_jobs, assign):
+    """The positions of `count` items that job `job_index` of `num_jobs` gets, as a range.
+    interleaved: every num_jobs-th item from its index, so each job gets a mix from start to end.
+    contiguous: one block, 10 items over 4 jobs are 3, 3, 2, 2."""
+    if assign == "interleaved":
+        return range(job_index, count, num_jobs)
+    base, extra = divmod(count, num_jobs)
+    start = job_index * base + min(job_index, extra)
+    return range(start, start + base + (job_index < extra))
 
 
 def batch_size(item):
@@ -27,25 +31,24 @@ def batch_size(item):
     raise ValueError(f"Distribute by batch needs an IMAGE, MASK, LATENT or AUDIO, not {type(item).__name__}")
 
 
-def slice_batch(item, start, stop):
-    """Items start..stop of a batch. Entries of a LATENT or AUDIO dict that aren't per item, e.g. a single noise mask or
-    the sample rate, are kept. Copies, so the slice doesn't keep the whole batch alive."""
+def _rows(item, select):
+    """`select` applied to a batch: to a tensor, or to the per-item entries of a LATENT or AUDIO dict. Entries that
+    aren't per item, e.g. a single noise mask or the sample rate, are kept."""
     if isinstance(item, torch.Tensor):
-        return item[start:stop].clone()
+        return select(item)
     count = batch_size(item)
-    out = {}
-    for key, value in item.items():
-        if isinstance(value, torch.Tensor) and value.shape[0] == count:
-            out[key] = value[start:stop].clone()
-        elif isinstance(value, list) and len(value) == count:
-            out[key] = value[start:stop]
-        else:
-            out[key] = value
-    return out
+    return {key: select(value) if (isinstance(value, torch.Tensor) and value.shape[0] == count) or (isinstance(value, list) and len(value) == count)
+            else value for key, value in item.items()}
+
+
+def slice_batch(item, positions):
+    """The items of a batch at `positions` (a range). Copies, so the slice doesn't keep the whole batch alive."""
+    part = slice(positions.start, positions.stop, positions.step)
+    return _rows(item, lambda value: value[part].clone() if isinstance(value, torch.Tensor) else value[part])
 
 
 def concat_batches(items):
-    """Join batch slices in order: the inverse of slice_batch."""
+    """Join batches one after another."""
     first = items[0]
     if isinstance(first, torch.Tensor):
         return torch.cat(items)
@@ -58,6 +61,41 @@ def concat_batches(items):
         else:
             out[key] = value
     return out
+
+
+def original_positions(sizes, jobs, num_jobs, assign):
+    """Where each job's items go in the original order, from how many items each job sent back. Only possible if the
+    nodes in between kept one result per item."""
+    total = sum(sizes)
+    positions = [job_positions(total, job, num_jobs, assign) for job in jobs]
+    if [len(p) for p in positions] != list(sizes):
+        raise ValueError("Collect can't restore the original order: a node after Distribute changed the number of items per job. "
+                         "Set Distribute's assign to contiguous, then Collect joins the jobs' items one after another.")
+    return positions
+
+
+def join_lists(parts, jobs, num_jobs, assign):
+    """The jobs' lists in the original order. `parts` are in job order."""
+    if assign == "contiguous":
+        return [value for part in parts for value in part]
+    joined = [None] * sum(len(part) for part in parts)
+    for part, positions in zip(parts, original_positions([len(p) for p in parts], jobs, num_jobs, assign)):
+        for value, position in zip(part, positions):
+            joined[position] = value
+    return joined
+
+
+def join_batches(parts, jobs, num_jobs, assign):
+    """The jobs' batches joined in the original order, item by item of their lists."""
+    joined = []
+    for items in zip(*parts):
+        batch = concat_batches(items)
+        if assign == "interleaved":
+            order = [p for positions in original_positions([batch_size(i) for i in items], jobs, num_jobs, assign) for p in positions]
+            rows = sorted(range(len(order)), key=order.__getitem__)  # the joined rows that belong at position 0, 1, 2, …
+            batch = _rows(batch, lambda value: value[torch.tensor(rows, device=value.device)] if isinstance(value, torch.Tensor) else [value[r] for r in rows])
+        joined.append(batch)
+    return joined
 
 
 def _encode(value, tensors, storages):
