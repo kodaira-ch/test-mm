@@ -1,4 +1,4 @@
-"""Distributed runs: a prompt with Split/Gather (distributed) nodes runs as rounds of jobs, each round on a backend:
+"""Distributed runs: a prompt with Distribute/Collect nodes (called Split/Gather in this code) runs as rounds of jobs, each round on a backend:
 the local queue or a RunPod endpoint.
 
 A round ends at a layer of Gathers. A round with a Split runs as max_jobs jobs, one per rank, otherwise as one job. Each
@@ -68,7 +68,7 @@ class Plan:
 
 
 def plan_rounds(prompt, is_output_node, partial_targets=None):
-    """The rounds of a prompt with Split (distributed) nodes. Raises PlanError with node_errors for workflows that can't
+    """The rounds of a prompt with Distribute (Split) nodes. Raises PlanError with node_errors for workflows that can't
     be split."""
     def kind(node_id):
         return prompt[node_id]["class_type"]
@@ -110,7 +110,7 @@ def plan_rounds(prompt, is_output_node, partial_targets=None):
             jobs.setdefault(round_of(s), {})[s] = value
     for found in jobs.values():
         if len(set(found.values())) > 1:
-            errors.update({s: error(s, "Splits of the same round need the same max_jobs", f"Found {', '.join(map(str, sorted(set(found.values()))))}.")
+            errors.update({s: error(s, "Distribute nodes of the same round need the same max_jobs", f"Found {', '.join(map(str, sorted(set(found.values()))))}.")
                            for s in found})
     for node_id in prompt:
         for src in sources(node_id):
@@ -118,19 +118,19 @@ def plan_rounds(prompt, is_output_node, partial_targets=None):
                 continue
             for s in splits_of(src) | ({src} if kind(src) == SPLIT else set()):
                 if kind(node_id) == SPLIT:
-                    errors[node_id] = error(node_id, f"Split #{s} comes before this Split without a Gather in between",
-                                            "Gather the first Split's values before splitting again.")
+                    errors[node_id] = error(node_id, f"Distribute #{s} comes before this Distribute without a Collect in between",
+                                            "Collect the first Distribute's values before distributing again.")
                 elif round_of(src) == round_of(s) < round_of(node_id):  # only where the values cross, not every node after
-                    errors[node_id] = error(node_id, f"Uses the per-job values of Split #{s} after a Gather",
-                                            f"Route them through a Gather (distributed) first, or take them from before Split #{s}.")
+                    errors[node_id] = error(node_id, f"Uses the per-job values of Distribute #{s} after a Collect",
+                                            f"Route them through a Collect first, or take them from before Distribute #{s}.")
     join = {}
     for g in gathers:
         own = splits_of(g)
         modes = {prompt[s]["inputs"].get("split", "list") for s in own}
         if not own:
-            errors[g] = error(g, "Gather (distributed) needs a Split (distributed) before it", "Connect it to values that come from a Split.")
+            errors[g] = error(g, "Collect needs a Distribute before it", "Connect it to values that come from a Distribute.")
         elif len(modes) > 1:
-            errors[g] = error(g, "The Splits before this Gather split in different ways", "Use the same split (list or batch) on all of them.")
+            errors[g] = error(g, "The Distribute nodes before this Collect split in different ways", "Use the same split (list or batch) on all of them.")
         else:
             join[g] = modes.pop()
     if errors:
@@ -159,7 +159,7 @@ def plan_rounds(prompt, is_output_node, partial_targets=None):
         deciding = [n for n in loads + [s for s in splits if round_of(s) == index] if run_on(n) != "auto"]
         places = {run_on(n) for n in deciding}
         if len(places) > 1:
-            says = " · ".join(f"Split #{n}: its round on {run_on(n)}" if kind(n) == SPLIT else f"Gather #{n}: the nodes after it on {run_on(n)}"
+            says = " · ".join(f"Distribute #{n}: its round on {run_on(n)}" if kind(n) == SPLIT else f"Collect #{n}: the nodes after it on {run_on(n)}"
                               for n in deciding)
             errors.update({n: error(n, "The nodes deciding where a round runs disagree", f"{says}. Set them to the same place, or all but one to auto.")
                            for n in deciding})

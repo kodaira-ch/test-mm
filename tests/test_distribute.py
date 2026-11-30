@@ -84,9 +84,9 @@ def test_partial_targets_limit_outputs():
 @pytest.mark.parametrize("change, bad, message", [
     (lambda p: p.update({"11": split("1", max_jobs=4), "12": node("Mix", a=["3", 0], b=["11", 0]), "13": gather("12")}), "2", "same max_jobs"),
     (lambda p: p["2"]["inputs"].update(max_jobs=["1", 0]), "2", "set on the node"),
-    (lambda p: p["9"]["inputs"].update(extra=["3", 0]), "9", "after a Gather"),
-    (lambda p: p.update({"11": gather("1")}), "11", "needs a Split"),
-    (lambda p: p.update({"11": split("3")}), "11", "without a Gather"),
+    (lambda p: p["9"]["inputs"].update(extra=["3", 0]), "9", "after a Collect"),
+    (lambda p: p.update({"11": gather("1")}), "11", "needs a Distribute"),
+    (lambda p: p.update({"11": split("3")}), "11", "without a Collect"),
     (lambda p: p.update({"11": split("1", mode="batch"), "12": node("Mix", a=["3", 0], b=["11", 0]), "13": gather("12")}), "13", "different ways"),
 ])
 def test_errors(change, bad, message):
@@ -143,7 +143,7 @@ def test_gather_then_run_on_conflict_names_both():
     prompt["6"]["inputs"]["run_on"] = "big-gpus"
     with pytest.raises(PlanError) as e:
         plan(prompt)
-    assert "Gather #5: the nodes after it on local · Split #6: its round on big-gpus" in e.value.node_errors["5"]["errors"][0]["details"]
+    assert "Collect #5: the nodes after it on local · Distribute #6: its round on big-gpus" in e.value.node_errors["5"]["errors"][0]["details"]
 
 
 def test_a_loaded_gather_needs_nothing_before_it():

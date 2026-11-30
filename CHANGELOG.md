@@ -8,7 +8,7 @@ What changed in each version, newest first. The Cloud tab shows the sections of 
 - When a cloud worker doesn't know a node, the error now says where to look: a node pack that failed to load shows IMPORT FAILED in the worker log.
 - Each job of a distributed run only gets the nodes its round needs. A node pack used only in a local round, e.g. for building value lists, no longer has to be in the endpoint's image.
 - Gather's place field is now labelled `then_run_on`: it says where the nodes after the Gather run. When places conflict, the error names what each node says.
-- The Rank node is now called Job Index, with the outputs `job_index` and `num_jobs`.
+- The nodes are now called Distribute, Collect and Job Index (formerly Split, Gather and Rank); Job Index has the outputs `job_index` and `num_jobs`. Saved workflows keep working.
 - Split, Gather and Job Index no longer have internal fields, so no stray connection points either. The plugin passes what each job needs separately. Gathers saved before may still show one unconnected point, which is ignored; replacing the node removes it.
 - Needs one deploy of every endpoint that already has the distributed nodes.
 

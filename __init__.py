@@ -21,7 +21,7 @@ BUCKET_KEYS = ("BUCKET_ENDPOINT", "BUCKET_NAME", "BUCKET_KEY", "BUCKET_SECRET") 
 ENV_KEYS = ("RUNPOD_API_KEY", *BUCKET_KEYS)
 ENV_FILE = os.path.join(PLUGIN_DIR, ".env")
 WEB_DIRECTORY = "./web"
-comfy_entrypoint = cloud_nodes.comfy_entrypoint  # Split/Gather/Rank (distributed), also installed in every image
+comfy_entrypoint = cloud_nodes.comfy_entrypoint  # Distribute, Collect and Job Index, also installed in every image
 cloud_nodes.run_on_options = lambda: ["auto", "local", *endpoint_names()]
 
 
@@ -91,7 +91,7 @@ runs = set()  # distributed runs in progress, so the Cloud cancel button also st
 
 @server.routes.post("/cloud/distribute")
 async def post_distribute(request):
-    """A prompt with Split (distributed) nodes, run as rounds of jobs. Each round runs where its nodes say, or where the
+    """A prompt with Distribute nodes, run as rounds of jobs. Each round runs where its nodes say, or where the
     run was started: the local queue for Run, the selected endpoint for Cloud. Answers like /prompt with the first job.
     Nothing falls back to another place."""
     json_data = server.trigger_on_prompt(await request.json())

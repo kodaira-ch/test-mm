@@ -17,7 +17,7 @@ How comfy_cloud_run works inside. For setup, see [README.md](README.md).
 | `web/cloud_run.js` | browser | Cloud button group in the Run widget, endpoint menu, cancel button, Alt+Enter |
 | `web/cloud_sidebar.js` | browser | Cloud sidebar tab |
 | `worker/handler.py` | RunPod worker | Starts ComfyUI, runs one prompt per job, streams its events |
-| `worker/cloud_nodes/` | both | Split, Gather and Rank (distributed), and their part files. Registered by the plugin locally, installed as a node pack in the image |
+| `worker/cloud_nodes/` | both | Distribute, Collect and Job Index (ids `DistributedSplit`, `DistributedGather`, `DistributedRank`; the code calls them Split, Gather and Rank), and their part files. Registered by the plugin locally, installed as a node pack in the image |
 | `tools/gen_dockerfile.py` | your machine | CLI around `manifest.py`: regenerate a Dockerfile; `--pin-local` pins the local ComfyUI commit |
 | `endpoints/<name>/` | – | One RunPod endpoint: `manifest.json` and the generated `Dockerfile` |
 

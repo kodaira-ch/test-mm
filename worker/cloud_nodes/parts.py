@@ -1,4 +1,4 @@
-"""Slicing values for one job of a distributed run, and the part files Gather passes between jobs.
+"""Slicing values for one job of a distributed run, and the part files Collect passes between jobs.
 
 A part file is a safetensors file: every tensor under its own key, and the structure of the values as JSON in its
 metadata. Loading one never unpickles anything.
@@ -24,7 +24,7 @@ def batch_size(item):
         for key in ("samples", "waveform"):  # LATENT, AUDIO
             if isinstance(item.get(key), torch.Tensor):
                 return item[key].shape[0]
-    raise ValueError(f"Splitting by batch needs an IMAGE, MASK, LATENT or AUDIO, not {type(item).__name__}")
+    raise ValueError(f"Distribute by batch needs an IMAGE, MASK, LATENT or AUDIO, not {type(item).__name__}")
 
 
 def slice_batch(item, start, stop):
@@ -75,7 +75,7 @@ def _encode(value, tensors, storages):
         return {"list": [_encode(v, tensors, storages) for v in value]}
     if isinstance(value, dict) and all(isinstance(k, str) for k in value):
         return {"dict": {k: _encode(v, tensors, storages) for k, v in value.items()}}
-    raise TypeError(f"Gather (distributed) can't pass a {type(value).__name__} between jobs: "
+    raise TypeError(f"Collect can't pass a {type(value).__name__} between jobs: "
                     "only images, masks, latents, audio, text and numbers")
 
 
