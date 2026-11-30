@@ -139,7 +139,7 @@ def test_jobs_only_get_the_nodes_they_need():
     assert set(job_prompt(p, p.rounds[2], 0, "run", {"8": {"files": [], "jobs": []}})) == {"8", "9"}
 
 
-def test_gather_then_run_on_conflict_names_both():
+def test_gather_continue_on_conflict_names_both():
     prompt = two_rounds()
     prompt["5"]["inputs"]["run_on"] = "local"
     prompt["6"]["inputs"]["run_on"] = "big-gpus"

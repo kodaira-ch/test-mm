@@ -115,7 +115,7 @@ class DistributedGather(io.ComfyNode):
             accept_all_inputs=True,
             inputs=[
                 *inputs,
-                io.Combo.Input("run_on", display_name="then_run_on", options=run_on_options(),
+                io.Combo.Input("run_on", display_name="continue_on", options=run_on_options(),
                                tooltip="Where the nodes after this Collect run, unless a Distribute there says otherwise. The Collect itself "
                                        "runs where its Distribute's round runs. auto: where the run was started."),
             ],
