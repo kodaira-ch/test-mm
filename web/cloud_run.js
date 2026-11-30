@@ -53,7 +53,7 @@ api.fetchApi = (route, options) => {
   return fetchApi(route, options);
 };
 
-// The Run widget's batch count lives in a store extensions can't read, so the Cloud button has its own.
+// Run's batch count lives in a store extensions can't read, so the Cloud group has its own field, a copy of Run's.
 let batchCount = Math.max(1, Number.parseInt(localStorage.getItem("CloudRun.batchCount")) || 1);
 const runOnCloud = () => app.queuePrompt(CLOUD, batchCount);
 const openSidebar = () => app.extensionManager.command.execute(`Workspace.ToggleSidebarTab.${SIDEBAR_ID}`);
@@ -62,10 +62,37 @@ const openSidebar = () => app.extensionManager.command.execute(`Workspace.Toggle
 const label = el("span");
 const runButton = el("button", { type: "button", title: "Run in the cloud (Alt+Enter)", onclick: runOnCloud },
   el("i", { className: "pi pi-cloud-upload", style: "font-size: 14px" }), label);
-const menuButton = el("button", { type: "button", title: "Cloud endpoint and runs per click", onclick: () => toggleMenu() });
+const menuButton = el("button", { type: "button", title: "Cloud endpoint", onclick: () => toggleMenu() });
 const group = el("div", {}, runButton, menuButton);
 const cancelButton = el("button", { type: "button", title: "Cancel running cloud jobs", onclick: () => api.fetchApi("/cloud/cancel", { method: "POST" }) },
   el("i", { className: "icon-[lucide--x] size-4" }));
+
+let batchInput = null;
+let batchButtons = [];
+
+function setBatchCount(n) {
+  const limit = app.extensionManager.setting.get("Comfy.QueueButton.BatchCountLimit");
+  batchCount = Math.min(Math.max(n, 1), limit);
+  localStorage.setItem("CloudRun.batchCount", batchCount);
+  batchInput.value = String(batchCount);
+  batchButtons[0].disabled = batchCount >= limit;
+  batchButtons[1].disabled = batchCount <= 1;
+}
+
+// Run's batch field is built by the frontend; a clone of its markup keeps the look, with our own value and handlers.
+function addBatchField(runBatch) {
+  const field = runBatch.cloneNode(true);
+  field.title = "Cloud batch count: each run is its own RunPod job";
+  batchInput = field.querySelector("input");
+  batchButtons = [...field.querySelectorAll("button")];
+  batchInput.oninput = () => { batchInput.value = batchInput.value.replace(/[^0-9]/g, ""); };
+  batchInput.onblur = () => setBatchCount(Number.parseInt(batchInput.value, 10) || 1);
+  batchInput.onkeydown = (e) => e.key === "Enter" && batchInput.blur();
+  batchButtons[0].onclick = () => setBatchCount(batchCount * 2);
+  batchButtons[1].onclick = () => setBatchCount(Math.floor(batchCount / 2));
+  group.prepend(field);
+  setBatchCount(batchCount);
+}
 
 function setIfChanged(element, key, value) {
   if (element[key] !== value) element[key] = value;
@@ -76,11 +103,13 @@ function sync() {
   const trigger = document.querySelector('[data-testid="queue-mode-menu-trigger"]');
   const row = run?.closest('[data-testid="actionbar-panel"]')?.firstElementChild;
   if (!row || !trigger) return;
+  const runBatch = run.parentElement.querySelector(".batch-count");
+  if (!batchInput && runBatch) addBatchField(runBatch);
   setIfChanged(group, "className", run.parentElement.className);
   setIfChanged(runButton, "className", run.className);
   setIfChanged(menuButton, "className", trigger.className);
   setIfChanged(menuButton, "innerHTML", trigger.innerHTML);
-  setIfChanged(label, "textContent", (cloud.selected ? `Cloud · ${cloud.selected}` : "Cloud") + (batchCount > 1 ? ` ×${batchCount}` : ""));
+  setIfChanged(label, "textContent", cloud.selected ? `Cloud · ${cloud.selected}` : "Cloud");
   setIfChanged(cancelButton, "className", `${BUTTON} ${cloud.running.length ? VARIANT.destructive : VARIANT.secondary} size-8 rounded-lg`);
   setIfChanged(cancelButton, "disabled", !cloud.running.length);
   const interrupt = [...row.children].find((child) => child.contains(run))?.nextElementSibling;
@@ -112,19 +141,7 @@ function toggleMenu() {
     const missingId = endpoint.manifest.endpoint_id ? "" : "  (no endpoint ID)";
     menu.append(menuItem(`${mark}${endpoint.name}${missingId}`, () => cloud.select(endpoint.name)));
   }
-  const count = el("input", {
-    type: "number", min: 1, value: batchCount, title: "Each run is its own RunPod job; seeds set to randomize or increment change between them",
-    style: "width: 64px; background: var(--comfy-input-bg); color: var(--input-text); border: 1px solid var(--border-color); border-radius: 6px; padding: 2px 6px",
-  });
-  count.oninput = () => {
-    batchCount = Math.max(1, Math.floor(count.valueAsNumber) || 1);
-    localStorage.setItem("CloudRun.batchCount", batchCount);
-    sync();
-  };
-  count.onkeydown = (e) => e.key === "Enter" && closeMenu();
-  const divider = () => el("div", { style: "height: 1px; margin: 4px 0; background: var(--border-color)" });
-  menu.append(divider(), el("label", { style: "display: flex; align-items: center; justify-content: space-between; padding: 2px 10px; font-size: 13px" }, "Runs per click", count),
-    divider(), menuItem("Manage endpoints…", openSidebar));
+  menu.append(el("div", { style: "height: 1px; margin: 4px 0; background: var(--border-color)" }), menuItem("Manage endpoints…", openSidebar));
   document.body.append(menu);
 }
 document.addEventListener("pointerdown", (e) => {

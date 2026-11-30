@@ -92,7 +92,7 @@ Before that, any node whose `RELATIVE_PYTHON_MODULE` is `custom_nodes.<pack>` fa
 
 `web/cloud_run.js` calls the frontend's own `app.queuePrompt`, so widget updates (e.g. seed randomize), job tracking and error display work as for Run. The queue `number` is the only value that reaches the `/prompt` request body, so it carries a `"cloud"` marker. A wrapper around `api.fetchApi` sees the marker and sends that request to `/cloud/prompt`. Using the marker instead of a global flag keeps Run and Cloud clicked back to back apart.
 
-The frontend's batch setting lives in a store that extensions can't read, so the Cloud button's menu has its own "Runs per click" (localStorage `CloudRun.batchCount`), passed as `queuePrompt`'s batch count: each run is a separate `/cloud/prompt` and RunPod job. Frontend 1.59 tracks progress per `prompt_id`, so a local and a cloud job show their own progress side by side.
+The frontend's batch setting lives in a store that extensions can't read, so the Cloud group has its own batch field (localStorage `CloudRun.batchCount`), a clone of the Run group's `.batch-count` markup with its own handlers and the same limit setting (`Comfy.QueueButton.BatchCountLimit`). It's passed as `queuePrompt`'s batch count: each run is a separate `/cloud/prompt` and RunPod job. Frontend 1.59 tracks progress per `prompt_id`, so a local and a cloud job show their own progress side by side.
 
 ### Cloud button group
 
