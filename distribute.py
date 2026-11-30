@@ -159,8 +159,10 @@ def plan_rounds(prompt, is_output_node, partial_targets=None):
         deciding = [n for n in loads + [s for s in splits if round_of(s) == index] if run_on(n) != "auto"]
         places = {run_on(n) for n in deciding}
         if len(places) > 1:
-            errors.update({n: error(n, "The nodes deciding where this round runs disagree", f"Found {', '.join(sorted(places))}: "
-                                    "set them to the same place, or all but one to auto.") for n in deciding})
+            says = " · ".join(f"Split #{n}: its round on {run_on(n)}" if kind(n) == SPLIT else f"Gather #{n}: the nodes after it on {run_on(n)}"
+                              for n in deciding)
+            errors.update({n: error(n, "The nodes deciding where a round runs disagree", f"{says}. Set them to the same place, or all but one to auto.")
+                           for n in deciding})
         where = places.pop() if len(places) == 1 else "auto"
         rounds.append(Round(index, next(iter(jobs[index].values())) if per_rank else 1, where, ends,
                             [o for o in outs if o not in rank_outputs], rank_outputs, loads))
@@ -174,25 +176,31 @@ def part_file(run_id, gather, rank):
 
 
 def job_prompt(plan, rnd, rank, run_id, load_paths):
-    """One job's prompt: the Splits of this round get its rank, Gathers store, load or pass through."""
+    """One job's prompt: only the nodes its targets need, with the keys the distributed nodes read added (they accept
+    undeclared inputs): job_index on this round's Splits, job_index and num_jobs on Job Index nodes, store_part or
+    load_parts on Gathers. Nodes of other rounds stay out: ComfyUI checks every node of a prompt, so a worker would
+    reject nodes it doesn't have even if they never run there."""
     prompt = copy.deepcopy(plan.prompt)
     for node_id, node in prompt.items():
         inputs = node["inputs"]
         if node["class_type"] in (SPLIT, GATHER):
             inputs["run_on"] = "auto"  # the orchestrator already placed the round; a worker doesn't know the endpoint names
-        if node["class_type"] == SPLIT:
-            inputs["rank"] = rank if plan.round_of[node_id] == rnd.index else -1
-        elif node["class_type"] == RANK:
-            inputs["rank"], inputs["world_size"] = (rank, rnd.jobs) if rnd.jobs > 1 else (0, 1)
-        elif node["class_type"] == GATHER:
-            if node_id in rnd.gathers:
-                inputs["mode"], inputs["parts"] = "store", json.dumps({"file": part_file(run_id, node_id, rank)})
-            elif node_id in rnd.loads:
-                inputs["mode"], inputs["parts"] = "load", json.dumps({"files": load_paths[node_id], "join": plan.join[node_id]})
-                inputs.pop("values", None)  # nothing before an earlier Gather runs again
-            else:
-                inputs["mode"], inputs["parts"] = "passthrough", ""
-    return prompt
+        if node["class_type"] == SPLIT and plan.round_of[node_id] == rnd.index:
+            inputs["job_index"] = rank
+        elif node["class_type"] == RANK and rnd.jobs > 1:
+            inputs["job_index"], inputs["num_jobs"] = rank, rnd.jobs
+        elif node["class_type"] == GATHER and node_id in rnd.gathers:
+            inputs["store_part"] = part_file(run_id, node_id, rank)
+        elif node["class_type"] == GATHER and node_id in rnd.loads:
+            # Nothing before an earlier Gather runs again: it only reads the parts.
+            node["inputs"] = {"run_on": "auto", "load_parts": json.dumps({"files": load_paths[node_id], "join": plan.join[node_id]})}
+    needed, stack = set(), list(rnd.targets(rank))
+    while stack:
+        node_id = stack.pop()
+        if node_id not in needed:
+            needed.add(node_id)
+            stack += [v[0] for v in prompt[node_id]["inputs"].values() if is_link(v) and v[0] in prompt]
+    return {node_id: node for node_id, node in prompt.items() if node_id in needed}
 
 
 class DistributedRun:

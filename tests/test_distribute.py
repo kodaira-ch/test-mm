@@ -15,11 +15,11 @@ def node(class_type, **inputs):
 
 
 def split(source, max_jobs=3, mode="list", run_on="auto"):
-    return node(SPLIT, values=[source, 0], max_jobs=max_jobs, split=mode, run_on=run_on, rank=-1)
+    return node(SPLIT, values=[source, 0], max_jobs=max_jobs, split=mode, run_on=run_on)
 
 
 def gather(source, run_on="auto"):
-    return node(GATHER, values=[source, 0], run_on=run_on, mode="passthrough", parts="")
+    return node(GATHER, values=[source, 0], run_on=run_on)
 
 
 def plan(prompt, targets=None):
@@ -54,13 +54,12 @@ def test_rounds_targets_and_loads():
 def test_job_prompts():
     p = plan(two_rounds())
     first = job_prompt(p, p.rounds[0], 2, "run", {})
-    assert first["2"]["inputs"]["rank"] == 2 and first["6"]["inputs"]["rank"] == -1
-    assert first["5"]["inputs"]["mode"] == "store" and json.loads(first["5"]["inputs"]["parts"]) == {"file": "distributed/run/5/2.dpart"}
+    assert first["2"]["inputs"]["job_index"] == 2 and "6" not in first  # the later Split isn't part of this round's jobs
+    assert first["5"]["inputs"]["store_part"] == "distributed/run/5/2.dpart"
     second = job_prompt(p, p.rounds[1], 1, "run", {"5": ["a [temp]", "b [temp]"]})
-    assert second["5"]["inputs"]["mode"] == "load" and "values" not in second["5"]["inputs"]
-    assert json.loads(second["5"]["inputs"]["parts"]) == {"files": ["a [temp]", "b [temp]"], "join": "list"}
-    assert second["6"]["inputs"]["rank"] == 1 and second["8"]["inputs"]["mode"] == "store"
-    assert p.prompt["2"]["inputs"]["rank"] == -1  # the original prompt is untouched
+    assert second["5"]["inputs"] == {"run_on": "auto", "load_parts": json.dumps({"files": ["a [temp]", "b [temp]"], "join": "list"})}
+    assert second["6"]["inputs"]["job_index"] == 1 and "store_part" in second["8"]["inputs"]
+    assert "job_index" not in p.prompt["2"]["inputs"]  # the original prompt is untouched
 
 
 def test_rank_node():
@@ -68,8 +67,8 @@ def test_rank_node():
               "5": gather("4"), "6": node("Save", images=["5", 0]), "7": node("Save", images=["3", 0])}
     p = plan(prompt)
     assert p.rounds[0].targets(1) == ["5", "7"]  # an output using the rank runs in every job
-    assert job_prompt(p, p.rounds[0], 2, "run", {})["3"]["inputs"] == {"rank": 2, "world_size": 3}
-    assert job_prompt(p, p.rounds[1], 0, "run", {"5": []})["3"]["inputs"] == {"rank": 0, "world_size": 1}
+    assert job_prompt(p, p.rounds[0], 2, "run", {})["3"]["inputs"] == {"job_index": 2, "num_jobs": 3}
+    assert "3" not in job_prompt(p, p.rounds[1], 0, "run", {"5": []})  # the last round doesn't use the rank
 
 
 def test_batch_join_comes_from_the_split():
@@ -106,7 +105,7 @@ def test_max_jobs_per_round():
     prompt["12"] = node(RANK)
     prompt["7"]["inputs"]["seed"] = ["12", 0]
     p = plan(prompt)
-    assert job_prompt(p, p.rounds[1], 1, "run", {"5": []})["12"]["inputs"] == {"rank": 1, "world_size": 2}
+    assert job_prompt(p, p.rounds[1], 1, "run", {"5": []})["12"]["inputs"] == {"job_index": 1, "num_jobs": 2}
 
 
 def test_run_on():
@@ -129,3 +128,26 @@ def test_run_on_conflict():
     with pytest.raises(PlanError) as e:
         plan(prompt)
     assert set(e.value.node_errors) == {"5", "6"} and "disagree" in e.value.node_errors["6"]["errors"][0]["message"]
+
+
+def test_jobs_only_get_the_nodes_they_need():
+    p = plan(two_rounds())
+    assert set(job_prompt(p, p.rounds[0], 1, "run", {})) == {"1", "2", "3", "4", "5"}  # rank 1: no shared save "10"
+    assert set(job_prompt(p, p.rounds[1], 0, "run", {"5": []})) == {"1", "5", "6", "7", "8"}  # nothing before Gather 5 but the model
+    assert set(job_prompt(p, p.rounds[2], 0, "run", {"8": []})) == {"8", "9"}
+
+
+def test_gather_then_run_on_conflict_names_both():
+    prompt = two_rounds()
+    prompt["5"]["inputs"]["run_on"] = "local"
+    prompt["6"]["inputs"]["run_on"] = "big-gpus"
+    with pytest.raises(PlanError) as e:
+        plan(prompt)
+    assert "Gather #5: the nodes after it on local · Split #6: its round on big-gpus" in e.value.node_errors["5"]["errors"][0]["details"]
+
+
+def test_a_loaded_gather_needs_nothing_before_it():
+    prompt = two_rounds()
+    prompt["5"]["inputs"]["stray"] = ["1", 0]  # e.g. an old connection to an input the node no longer has
+    p = plan(prompt)
+    assert set(job_prompt(p, p.rounds[2], 0, "run", {"8": []})) == {"8", "9"}

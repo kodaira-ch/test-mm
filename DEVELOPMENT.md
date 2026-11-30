@@ -178,11 +178,11 @@ It refuses, as `node_errors`:
 - different `split` modes before one Gather;
 - a value from a Split used in a later round.
 
-`job_prompt` sets per job:
+`job_prompt` builds each job's prompt from only the nodes its targets need: ComfyUI checks every node of a prompt for a known type, so a worker would otherwise reject nodes of other rounds it doesn't have. It sets:
 - `run_on` to `auto` everywhere, so jobs never carry endpoint names (the image's dropdown only has `auto` and `local`; locally the plugin replaces `cloud_nodes.run_on_options` to list the endpoints);
-- each Split's `rank` (-1 outside its round);
-- each Rank node's `rank` and `world_size`;
-- each Gather's `mode` and `parts`: `store` with a file under `temp/distributed/<run>/`, or `load` with the part files and the join mode, dropping its `values` link so nothing before it runs again.
+- keys the nodes don't declare but receive through `accept_all_inputs`, so nothing internal shows on them in the GUI: `job_index` on the Splits of the round, `job_index` and `num_jobs` on Job Index nodes of a round with several jobs, `store_part` (a file under `temp/distributed/<run>/`) on Gathers ending the round, and `load_parts` (the part files and the join mode) on Gathers it reads. A loaded Gather keeps no other input, so nothing before it runs again. Without these keys, in a normal run, the nodes pass everything through.
+
+Being inputs, the keys are part of ComfyUI's cache key: a warm worker that ran job 0 doesn't reuse its slice for job 1.
 
 The route creates one backend per place; an unknown endpoint is marked on the nodes naming it, and a cloud place without credentials fails the request. `DistributedRun` validates every round's prompt through its place's backend before submitting anything. It answers the request with the first job, then submits each round once the previous one succeeded. If a job fails or is cancelled, the rest of its round is cancelled and no further round is submitted; a toast (`cloud_run_distributed` event) says so.
 
