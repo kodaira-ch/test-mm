@@ -130,6 +130,7 @@ Each endpoint has a manifest, `endpoints/<name>/manifest.json`, that lists what 
   "comfyui": {"url": "https://github.com/Comfy-Org/ComfyUI", "commit": "<sha>"},
   "custom_nodes": [{"url": "https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite", "commit": "<sha>"}],
   "pip": ["transformers<5"],
+  "setup": ["apt-get update && apt-get install -y libegl1 libfontconfig1"],
   "models": [{"name": "minimax_h3_audio_vae_fp32.safetensors", "directory": "vae", "url": "https://huggingface.co/..."}],
   "comfy_args": "--use-ck-attention"
 }
@@ -139,6 +140,7 @@ After editing it, press **Deploy & release** in the Cloud tab. To look at the Do
 
 - **Models:** `directory` is the model folder, e.g. `vae`, `loras` or `diffusion_models`. Workflows often list their models in exactly this form, so you can copy them.
 - **Custom nodes:** pin a `commit` (`git ls-remote <url> HEAD`), so you always get the same version.
+- **Setup commands:** `setup` lists shell commands run while the image is built, one `RUN` layer each, after the node packs and pip packages and as root in `/comfyui`. Use them for what a node pack needs beyond its Python requirements, e.g. `apt-get update && apt-get install -y libegl1 libfontconfig1` for packs that draw with Skia (ComfyUI-outputlists-combiner), or a pack's own install script. A pack missing a system library fails to load on the worker, and its nodes are reported as not found. Also editable under **Image setup** in the Cloud tab.
 - **ComfyUI version:** `python tools/gen_dockerfile.py <name> --pin-local` makes the cloud use the same ComfyUI version as your local install.
 
 Developers: see [DEVELOPMENT.md](DEVELOPMENT.md).

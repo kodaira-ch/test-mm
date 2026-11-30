@@ -78,3 +78,17 @@ def test_local_nodes_are_copied_last():
 def test_check_manifest_rejects_bad_local_nodes(name):
     with pytest.raises(ValueError):
         check_manifest({**MANIFEST, "local_nodes": [name]})
+
+
+def test_setup_commands_after_the_node_packs():
+    manifest = {**MANIFEST, "setup": ["apt-get update && apt-get install -y libegl1", "python custom_nodes/NodePack/install.py"]}
+    text = dockerfile(manifest)
+    assert "RUN apt-get update && apt-get install -y libegl1\nRUN python custom_nodes/NodePack/install.py\n" in text
+    assert text.index("curl -fsSL") < text.index("custom_nodes/NodePack") < text.index("libegl1") < text.index("COPY worker /worker")
+    check_manifest(manifest)
+
+
+@pytest.mark.parametrize("command", ["echo a\nFROM evil", "echo a \\", "  ", 3])
+def test_setup_commands_stay_single_instructions(command):
+    with pytest.raises(ValueError):
+        check_manifest({**MANIFEST, "setup": [command]})

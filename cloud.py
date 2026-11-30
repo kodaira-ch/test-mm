@@ -263,6 +263,9 @@ class CloudRun:
             node_errors = event.get("node_errors") or {}
             lines = [f"{n['class_type']} #{node_id}: {e['message']}: {e['details']}" for node_id, n in node_errors.items() for e in n["errors"]]
             job.error = "The cloud worker rejected the prompt.\n" + "\n".join(lines or [(event.get("error") or {}).get("message", "")])
+            if (event.get("error") or {}).get("type") == "missing_node_type":
+                job.error += ("\nIf its node pack is in the endpoint's manifest and deployed, it failed to load on the worker: the worker log on "
+                              "RunPod shows IMPORT FAILED and why. A missing system library can be installed with the endpoint's setup commands.")
             if node_errors:
                 node_id = next(iter(node_errors))
                 job.error_node = (node_id, node_errors[node_id]["class_type"])

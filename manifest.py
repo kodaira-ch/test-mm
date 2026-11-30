@@ -89,6 +89,8 @@ def dockerfile(manifest):
     out += [node_layer(n) for n in manifest["custom_nodes"] if not n.get("runtime")]
     if manifest["pip"]:
         out.append("RUN pip install " + " ".join(shlex.quote(p) for p in manifest["pip"]) + "\n")
+    if manifest.get("setup"):  # after the node packs, so commands can use their files; models stay cached
+        out += ["\n# Setup commands, one layer each.\n"] + [f"RUN {command}\n" for command in manifest["setup"]]
     if manifest.get("local_nodes"):  # after everything else that's slow: editing a copied pack only rebuilds these layers
         out += ["\n# Node packs copied from the local custom_nodes folder.\n"] + [local_node_layer(n) for n in manifest["local_nodes"]]
     out += ["\n", FOOTER]
@@ -128,6 +130,9 @@ def check_manifest(manifest):
     for name in manifest.get("local_nodes", []):
         if not isinstance(name, str) or not LOCAL_NODE.fullmatch(name):
             raise ValueError(f"invalid local node pack {name!r}")
+    for command in manifest.get("setup", []):  # anything goes, as long as it stays one RUN instruction
+        if not isinstance(command, str) or not command.strip() or "\n" in command or "\r" in command or command.rstrip().endswith("\\"):
+            raise ValueError(f"setup commands must be single lines: {command!r}")
     if not all(isinstance(p, str) for p in manifest.get("pip", [])):
         raise ValueError("pip must be a list of strings")
     if not isinstance(manifest.get("comfy_args", ""), str):
@@ -159,7 +164,7 @@ def save_manifest(name, manifest):
     check_manifest(manifest)
     manifest = {"endpoint_id": manifest["endpoint_id"], "comfyui": manifest["comfyui"], "custom_nodes": manifest.get("custom_nodes", []),
                 **({"local_nodes": manifest["local_nodes"]} if manifest.get("local_nodes") else {}),
-                "pip": manifest.get("pip", []), "models": manifest.get("models", []),
+                "pip": manifest.get("pip", []), **({"setup": manifest["setup"]} if manifest.get("setup") else {}), "models": manifest.get("models", []),
                 "comfy_args": manifest.get("comfy_args", "")}
     path = endpoint_dir(name)
     os.makedirs(path, exist_ok=True)

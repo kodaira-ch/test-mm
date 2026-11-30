@@ -344,6 +344,14 @@ function nodePacksSection(manifest) {
   return section(`Node packs (${manifest.custom_nodes.length + local.length})`, ...children);
 }
 
+function setupSection(manifest) {
+  const commands = el("textarea", { style: `${INPUT}; font-family: monospace; resize: vertical`, rows: 3, value: (manifest.setup ?? []).join("\n"),
+    placeholder: "apt-get update && apt-get install -y libegl1 libfontconfig1" });
+  return section("Image setup", commands,
+    button("Save", () => save((m) => { m.setup = commands.value.split("\n").map((c) => c.trim()).filter(Boolean); })),
+    el("div", { style: MUTED, textContent: "Shell commands run while the image is built, one per line, after the node packs are installed, e.g. system libraries a node pack needs. Each line is its own layer; the models stay cached. Changes need a deploy." }));
+}
+
 async function loadBucket() {
   try {
     bucket = await request("/cloud/bucket", "GET");
@@ -432,7 +440,8 @@ function render() {
   }
   content.push(endpointSection());
   if (manifest && !creating) {
-    content.push(runpodSection(cloud.selected, manifest), workflowSection(), modelsSection(manifest), nodePacksSection(manifest), optionsSection(manifest), bucketSection(), releaseSection());
+    content.push(runpodSection(cloud.selected, manifest), workflowSection(), modelsSection(manifest), nodePacksSection(manifest), setupSection(manifest),
+      optionsSection(manifest), bucketSection(), releaseSection());
   }
   root.replaceChildren(el("div", { style: "display: flex; flex-direction: column; height: 100%; overflow-y: auto" }, ...content));
 }
