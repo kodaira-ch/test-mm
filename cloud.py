@@ -18,6 +18,7 @@ import execution
 import folder_paths
 from comfy_execution.jobs import validate_job_id
 from server import valid_workflow_metadata, workflow_metadata_from_prompt
+from .distribute import BackendError
 from .manifest import ENDPOINTS_DIR, endpoint_names, load_manifest
 from .validate import runtime_entries, validate_cloud_prompt
 
@@ -30,10 +31,13 @@ END_EVENTS = {"execution_success", "execution_error", "execution_interrupted"}
 HISTORY_EVENTS = {"execution_start", "execution_cached"} | END_EVENTS
 
 
+def cloud_error(message, details=""):
+    return {"type": "cloud_run_error", "message": message, "details": details, "extra_info": {}}
+
+
 def error_response(status, message, details=""):
     """A /prompt-shaped error, so the frontend shows it like a local one."""
-    error = {"type": "cloud_run_error", "message": message, "details": details, "extra_info": {}}
-    return web.json_response({"error": error, "node_errors": {}}, status=status)
+    return web.json_response({"error": cloud_error(message, details), "node_errors": {}}, status=status)
 
 
 def file_digest(path):
@@ -65,6 +69,10 @@ class CloudJob:
         self.chunks = {}  # inline output files streamed by a worker without a bucket: file id -> base64 parts
         self.outputs = {}
         self.meta = {}
+        self.parts = {}  # Gather node -> its part as a job input for the next round of a distributed run
+        self.part_keys = []  # bucket keys of those parts
+        self.number = None
+        self.succeeded = False
         self.task = None
 
 
@@ -150,6 +158,19 @@ class CloudRun:
 
     # Prompt
 
+    def endpoint(self, json_data):
+        """The endpoint a request names, or the first, and its manifest. Raises BackendError."""
+        names = endpoint_names()
+        if not names:
+            raise BackendError(cloud_error("No cloud endpoints configured", f"Add one in {ENDPOINTS_DIR}"))
+        name = json_data.get("cloud_endpoint") or names[0]
+        if name not in names:
+            raise BackendError(cloud_error(f"Unknown cloud endpoint {name!r}", f"Available: {', '.join(names)}"))
+        manifest = load_manifest(name)
+        if not manifest["endpoint_id"]:
+            raise BackendError(cloud_error(f"Cloud endpoint {name!r} has no endpoint_id", f"Set it in endpoints/{name}/manifest.json"))
+        return name, manifest
+
     async def post_prompt(self, request):
         json_data = self.server.trigger_on_prompt(await request.json())
         if "prompt" not in json_data:
@@ -159,31 +180,30 @@ class CloudRun:
             prompt_id = validate_job_id(json_data["prompt_id"]) if json_data.get("prompt_id") else str(uuid.uuid4())
         except ValueError:
             return error_response(400, "prompt_id must be a valid UUID")
+        try:
+            name, manifest = self.endpoint(json_data)
+            self.server.node_replace_manager.apply_replacements(prompt)
+            targets = json_data.get("partial_execution_targets")
+            valid = await validate_cloud_prompt(prompt_id, prompt, targets, manifest, name)
+            if not valid[0]:
+                return web.json_response({"error": valid[1], "node_errors": valid[3]}, status=400)
+            job = await self.submit_job(name, manifest, prompt_id, prompt, json_data, targets, valid)
+        except BackendError as e:
+            return web.json_response({"error": e.error, "node_errors": e.node_errors}, status=e.status)
+        return web.json_response({"prompt_id": prompt_id, "number": job.number, "node_errors": valid[3]})
 
-        names = endpoint_names()
-        if not names:
-            return error_response(400, "No cloud endpoints configured", f"Add one in {ENDPOINTS_DIR}")
-        name = json_data.get("cloud_endpoint") or names[0]
-        if name not in names:
-            return error_response(400, f"Unknown cloud endpoint {name!r}", f"Available: {', '.join(names)}")
-        manifest = load_manifest(name)
+    async def submit_job(self, name, manifest, prompt_id, prompt, json_data, targets, valid, extra_inputs=()):
+        """Send a validated prompt to RunPod and follow it as a local queue entry. Raises BackendError."""
         endpoint_id = manifest["endpoint_id"]
-        if not endpoint_id:
-            return error_response(400, f"Cloud endpoint {name!r} has no endpoint_id", f"Set it in endpoints/{name}/manifest.json")
-
-        self.server.node_replace_manager.apply_replacements(prompt)
-        valid = await validate_cloud_prompt(prompt_id, prompt, json_data.get("partial_execution_targets"), manifest, name)
-        if not valid[0]:
-            return web.json_response({"error": valid[1], "node_errors": valid[3]}, status=400)
-        extra_data = json_data.get("extra_data", {})
+        extra_data = dict(json_data.get("extra_data", {}))
         client_id = json_data.get("client_id")
         if client_id:
             extra_data["client_id"] = client_id
         job_input = {"prompt_id": prompt_id, "prompt": prompt}
         if "extra_pnginfo" in extra_data:  # workflow embedded in the saved files
             job_input["extra_data"] = {"extra_pnginfo": extra_data["extra_pnginfo"]}
-        if "partial_execution_targets" in json_data:
-            job_input["partial_execution_targets"] = json_data["partial_execution_targets"]
+        if targets is not None:
+            job_input["partial_execution_targets"] = targets
         if manifest.get("comfy_args"):
             job_input["comfy_args"] = shlex.split(manifest["comfy_args"])
         runtime = runtime_entries(prompt, manifest)
@@ -192,7 +212,7 @@ class CloudRun:
 
         size = ""  # filled in once the request is built, for the error messages
         try:
-            job_input["inputs"] = await asyncio.to_thread(self.job_inputs, prompt)
+            job_input["inputs"] = await asyncio.to_thread(self.job_inputs, prompt) + list(extra_inputs)
             # No local size limit: RunPod decides what it accepts (10 MB per job at the time of writing).
             body = json.dumps({"input": job_input})
             size = f" The request was {len(body) / 1e6:.1f} MB."
@@ -200,29 +220,29 @@ class CloudRun:
                 async with session.post(f"{RUNPOD_API}/{endpoint_id}/run", data=body, headers={"Content-Type": "application/json"}) as r:
                     if r.status == 413:
                         hint = "Configure a bucket in .env to send larger inputs." if self.s3 is None else "Reduce the workflow or its inputs."
-                        return error_response(413, "RunPod refused the job as too large", f"{size.strip()} {hint}")
+                        raise BackendError(cloud_error("RunPod refused the job as too large", f"{size.strip()} {hint}"), status=413)
                     if not r.ok:
                         reason = (await r.text()).strip()[:500] or r.reason
                         logging.warning(f"Cloud Run: RunPod refused the job with {r.status}: {reason}")
-                        return error_response(502, f"RunPod refused the job ({r.status})", f"{reason}{size}")
+                        raise BackendError(cloud_error(f"RunPod refused the job ({r.status})", f"{reason}{size}"), status=502)
                     job_id = (await r.json())["id"]
         except (aiohttp.ClientError, botocore.exceptions.BotoCoreError, botocore.exceptions.ClientError) as e:
             logging.warning(f"Cloud Run: could not submit prompt: {e}")
-            return error_response(502, "Could not submit the cloud job", f"{e}{size}")
+            raise BackendError(cloud_error("Could not submit the cloud job", f"{e}{size}"), status=502) from None
 
         logging.info(f"Cloud Run: prompt {prompt_id} is RunPod job {job_id} on endpoint {name}")
         workflow_metadata = valid_workflow_metadata(json_data) or workflow_metadata_from_prompt(extra_data) or {}
         job = CloudJob(prompt_id, endpoint_id, job_id, client_id, workflow_metadata)
-        number = self.server.number
+        job.number = self.server.number
         self.server.number += 1
         extra_data["create_time"] = int(time.time() * 1000)
         queue = self.server.prompt_queue
         with queue.mutex:
-            queue.currently_running[prompt_id] = (number, prompt_id, prompt, extra_data, valid[2], {})
+            queue.currently_running[prompt_id] = (job.number, prompt_id, prompt, extra_data, valid[2], {})
         self.server.queue_updated()
         self.jobs[prompt_id] = job
         job.task = asyncio.create_task(self.follow(job))
-        return web.json_response({"prompt_id": prompt_id, "number": number, "node_errors": valid[3]})
+        return job
 
     # Following a job
 
@@ -249,7 +269,21 @@ class CloudRun:
         if kind == "executing" and data.get("node") is None:
             return  # sent by finish(), after the history entry exists, like a local run
         if kind == "executed":
-            data = {**data, "output": await self.local_output(session, job, event.get("files", []), data.get("output"))}
+            output = dict(data.get("output") or {})
+            files = event.get("files", [])
+            for part in output.pop("distributed_parts", []):  # a Gather's part: for the next round, not the output folder
+                file = next((f for f in files if (f.get("subfolder"), f["filename"]) == (part["subfolder"], part["filename"])), None)
+                if file is None:
+                    continue
+                files = [f for f in files if f is not file]
+                path = f"{part['subfolder']}/{part['filename']}"
+                if "url" in file:
+                    job.parts[data["node"]] = {"path": path, "url": file["url"]}
+                    job.part_keys.append(f"outputs/{job.prompt_id}/temp/{path}")
+                else:
+                    raw = b"".join(base64.b64decode(chunk) for chunk in job.chunks.pop(file["inline"]))
+                    job.parts[data["node"]] = {"path": path, "data": base64.b64encode(raw).decode()}
+            data = {**data, "output": await self.local_output(session, job, files, output)}
             job.outputs[data["node"]] = data["output"]
             job.meta[data["node"]] = {"node_id": data["node"], "display_node": data.get("display_node", data["node"])}
         if kind in HISTORY_EVENTS:
@@ -308,7 +342,7 @@ class CloudRun:
                     "current_inputs": {}, "current_outputs": [], "timestamp": int(time.time() * 1000)}
             job.messages.append(("execution_error", data))
             self.send(job, "execution_error", data)
-        success = job.status == "COMPLETED" and any(kind == "execution_success" for kind, _ in job.messages)
+        success = job.succeeded = job.status == "COMPLETED" and any(kind == "execution_success" for kind, _ in job.messages)
         self.server.prompt_queue.task_done(
             job.prompt_id, {"outputs": job.outputs, "meta": job.meta},
             status=execution.PromptQueue.ExecutionStatus(status_str="success" if success else "error", completed=success, messages=job.messages),
@@ -329,13 +363,16 @@ class CloudRun:
             usage[prefix.rstrip("/")] = {"bytes": sum(o["Size"] for o in objects), "objects": len(objects)}
         return usage
 
+    def delete_keys(self, keys):
+        for i in range(0, len(keys), 1000):  # DeleteObjects takes at most 1000 keys
+            self.s3.delete_objects(Bucket=self.bucket, Delete={"Objects": [{"Key": k} for k in keys[i:i + 1000]], "Quiet": True})
+
     def clear_bucket(self):
         """Delete everything under the plugin's prefixes. Returns the number of deleted objects."""
         deleted = 0
         for prefix in BUCKET_PREFIXES:
-            keys = [{"Key": o["Key"]} for o in self.bucket_objects(prefix)]
-            for i in range(0, len(keys), 1000):  # DeleteObjects takes at most 1000 keys
-                self.s3.delete_objects(Bucket=self.bucket, Delete={"Objects": keys[i:i + 1000], "Quiet": True})
+            keys = [o["Key"] for o in self.bucket_objects(prefix)]
+            self.delete_keys(keys)
             deleted += len(keys)
         logging.info(f"Cloud Run: cleared {deleted} objects from the bucket")
         return deleted
@@ -351,3 +388,41 @@ class CloudRun:
                     r.raise_for_status()
         except aiohttp.ClientError as e:
             logging.warning(f"Cloud Run: cancelling RunPod job {job.job_id} failed: {e}")
+
+
+class CloudBackend:
+    """Runs the jobs of a distributed run on the endpoint a request names. Parts travel through the bucket, or inline."""
+
+    def __init__(self, cloud, json_data):
+        self.cloud = cloud
+        self.json_data = json_data
+        self.name, self.manifest = cloud.endpoint(json_data)
+        self.keys = []
+
+    async def validate(self, prompt, targets):
+        valid = await validate_cloud_prompt(str(uuid.uuid4()), prompt, targets, self.manifest, self.name)
+        return valid[0], valid[1], valid[3]
+
+    async def submit(self, prompt, targets, inputs):
+        prompt_id = str(uuid.uuid4())
+        valid = await validate_cloud_prompt(prompt_id, prompt, targets, self.manifest, self.name)
+        if not valid[0]:
+            raise BackendError(valid[1], valid[3])
+        return await self.cloud.submit_job(self.name, self.manifest, prompt_id, prompt, self.json_data, targets, valid, inputs)
+
+    async def wait(self, job):
+        await asyncio.shield(job.task)
+        self.keys += job.part_keys
+        return job.succeeded, job.parts
+
+    async def cancel(self, job):
+        if job.prompt_id in self.cloud.jobs:
+            await self.cloud.cancel(job.prompt_id)
+
+    def load_args(self, refs):
+        """Parts become job inputs, which the worker puts into its input folder."""
+        return [ref["path"] for ref in refs], refs
+
+    async def cleanup(self, run_id):
+        if self.cloud.s3 is not None and self.keys:
+            await asyncio.to_thread(self.cloud.delete_keys, self.keys)

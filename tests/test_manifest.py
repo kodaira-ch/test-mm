@@ -21,7 +21,7 @@ def test_layer_order():
     order = [text.index(s) for s in ("curl -fsSL", "pip install torch", "fetch -q --depth 1 https://github.com/Comfy-Org/ComfyUI c0ffee",
                                       "pip install -r requirements.txt", "custom_nodes/NodePack", "COPY worker /worker")]
     assert order == sorted(order)
-    assert text.rstrip().endswith('CMD ["python", "/worker/handler.py"]')
+    assert text.rstrip().endswith('COPY worker/cloud_nodes /comfyui/custom_nodes/distributed_nodes\nCMD ["python", "/worker/handler.py"]')
 
 
 def test_quoting_and_pinning():

@@ -38,17 +38,24 @@ export const cloud = {
 
 // Cloud runs go through the frontend's own queuePrompt, so batching, widget updates, job tracking and error display
 // stay the same as for Run. The queue number is the only value that reaches the /prompt request body, so it marks a
-// cloud run, and the request is sent to /cloud/prompt instead.
+// cloud run, and the request is sent to /cloud/prompt instead. A prompt with a Split (distributed) node that splits
+// into several jobs goes to /cloud/distribute, from Run into the local queue, from Cloud to RunPod.
 const CLOUD = "cloud";
+const splitsIntoJobs = (prompt) => Object.values(prompt ?? {}).some((node) => node.class_type === "DistributedSplit" && node.inputs.max_jobs !== 1);
 const fetchApi = api.fetchApi.bind(api);
 api.fetchApi = (route, options) => {
   if (route === "/prompt" && options?.method === "POST") {
     const body = JSON.parse(options.body);
-    if (body.number === CLOUD) {
+    const onCloud = body.number === CLOUD;
+    if (onCloud) {
       delete body.number;
       body.cloud_endpoint = cloud.selected;
-      return fetchApi("/cloud/prompt", { ...options, body: JSON.stringify(body) });
     }
+    if (splitsIntoJobs(body.prompt)) {
+      body.backend = onCloud ? "cloud" : "local";
+      return fetchApi("/cloud/distribute", { ...options, body: JSON.stringify(body) });
+    }
+    if (onCloud) return fetchApi("/cloud/prompt", { ...options, body: JSON.stringify(body) });
   }
   return fetchApi(route, options);
 };
@@ -163,6 +170,9 @@ new MutationObserver(() => {
 
 window.addEventListener("cloud-run:changed", sync);
 api.addEventListener("status", updateRunning);
+// A distributed run that stopped after its first round has no request left to answer with the error.
+api.addEventListener("cloud_run_distributed", (e) =>
+  app.extensionManager.toast.add({ severity: "error", summary: "Distributed run", detail: e.detail.message, life: 10000 }));
 
 // Endpoints that are deployed but missing here, e.g. in a fresh clone, come back from their cloud/<name> branches.
 async function restoreEndpoints() {

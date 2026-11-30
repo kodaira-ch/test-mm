@@ -65,6 +65,20 @@ Model dropdowns also list the models of your cloud endpoints, so you can pick th
 
 Before anything is sent, the workflow is checked against the endpoint's manifest. Models or node packs the cloud image doesn't have are marked on the nodes, as they would be for a local run, and no worker is started.
 
+### Splitting a workflow across jobs
+
+Three nodes under **utils → distributed** spread one workflow over several jobs:
+
+- **Split (distributed)** takes a list, or one image, mask, latent or audio batch (`split: batch`), and gives each job its slice. `max_jobs` sets how many jobs; with more jobs than items, the extra jobs do nothing.
+- **Gather (distributed)** joins the slices of all jobs again, in their original order. The nodes after it run once.
+- **Rank (distributed)** outputs the job's number and the number of jobs, e.g. to give each job its own seed. Without it, every job uses the same seeds, so the result is the same as running the workflow as one prompt.
+
+**Run** puts the jobs into the local queue, one after another, which is handy for trying a workflow out. **☁ Cloud** runs them as RunPod jobs, in parallel up to the endpoint's max workers. Cloud never falls back to running locally: if it can't run, it fails.
+
+A Split after a Gather splits again: the work then runs in rounds, and each round starts when every job of the previous one has finished. Workers that finish early wait for the slowest one; an idle timeout of 30–60 s keeps them warm, with their models loaded, for the next round. If a job fails or you cancel one, the run stops and no further round starts.
+
+Values that come from a Split can't be used after its Gather without passing through the Gather; the nodes concerned are marked before anything runs. Gather passes images, masks, latents, audio, text and numbers between jobs, not models. In the cloud, the slices travel through the bucket, or inside the job requests without one (10 MB per request). The image needs a deploy from this plugin version to have the nodes.
+
 ## Changing what's in the cloud
 
 Open the **Cloud** tab in the sidebar, or **Manage endpoints…** in the Cloud button's menu. There you can:

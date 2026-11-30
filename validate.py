@@ -11,6 +11,7 @@ from .manifest import PLUGIN_DIR, pack_name
 
 NOT_MODEL_FOLDERS = {"configs", "custom_nodes"}
 CORE_FILE_NODES = {"websocket_image_save"}  # shipped in ComfyUI's own custom_nodes folder, so the image has it too
+PLUGIN_FOLDER = os.path.basename(PLUGIN_DIR)  # this plugin's nodes are installed in every image
 PYPROJECT_REPOSITORY = re.compile(r'^\s*Repository\s*=\s*"([^"]+)"', re.MULTILINE)
 
 manifest_models = contextvars.ContextVar("manifest_models", default=None)  # set while validating for an endpoint
@@ -48,7 +49,7 @@ def node_pack(class_type):
     """The custom_nodes folder a node class comes from, or None for core nodes and files shipped with ComfyUI."""
     class_def = nodes.NODE_CLASS_MAPPINGS.get(class_type)
     parent, _, pack = (getattr(class_def, "RELATIVE_PYTHON_MODULE", None) or "").partition(".")
-    return pack if parent == "custom_nodes" and pack not in CORE_FILE_NODES else None
+    return pack if parent == "custom_nodes" and pack not in CORE_FILE_NODES and pack != PLUGIN_FOLDER else None
 
 
 def local_node_packs():

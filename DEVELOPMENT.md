@@ -6,8 +6,10 @@ How comfy_cloud_run works inside. For setup, see [README.md](README.md).
 
 | Path | Runs on | Purpose |
 |---|---|---|
-| `__init__.py` | local ComfyUI | Reads `.env`, registers `POST /cloud/prompt`, installs the cancel hooks |
+| `__init__.py` | local ComfyUI | Reads `.env`, registers `POST /cloud/prompt` and `POST /cloud/distribute`, installs the cancel hooks, registers the distributed nodes |
 | `cloud.py` | local ComfyUI | RunPod and R2 client; replays the cloud job's events on the local server |
+| `distribute.py` | local ComfyUI | Distributed runs: plans the rounds of a prompt with Split/Gather nodes and drives them through a backend. Planning has no ComfyUI imports |
+| `local_backend.py` | local ComfyUI | Backend that runs a distributed run's jobs in the local queue |
 | `validate.py` | local ComfyUI | Model lists for the cloud: validation against a manifest, cloud models in the GUI's dropdowns |
 | `manifest.py` | local ComfyUI, `tools/` | Loading, checking and saving manifests; Dockerfile generation. No ComfyUI imports |
 | `manage.py` | local ComfyUI | Routes for managing manifests from the GUI; they work without credentials |
@@ -15,10 +17,11 @@ How comfy_cloud_run works inside. For setup, see [README.md](README.md).
 | `web/cloud_run.js` | browser | Cloud button group in the Run widget, endpoint menu, cancel button, Alt+Enter |
 | `web/cloud_sidebar.js` | browser | Cloud sidebar tab |
 | `worker/handler.py` | RunPod worker | Starts ComfyUI, runs one prompt per job, streams its events |
+| `worker/cloud_nodes/` | both | Split, Gather and Rank (distributed), and their part files. Registered by the plugin locally, installed as a node pack in the image |
 | `tools/gen_dockerfile.py` | your machine | CLI around `manifest.py`: regenerate a Dockerfile; `--pin-local` pins the local ComfyUI commit |
 | `endpoints/<name>/` | – | One RunPod endpoint: `manifest.json` and the generated `Dockerfile` |
 
-The plugin loads on the worker too, because the image copies it into `custom_nodes/`. Without `.env` it only registers a route that answers "not configured", and installs no hooks.
+Only `worker/` goes into the image: the handler as `/worker`, and `worker/cloud_nodes` as the node pack `custom_nodes/distributed_nodes`. The rest of the plugin never runs on the worker.
 
 ## Image
 
@@ -158,13 +161,42 @@ A cloud job sits in `currently_running`, so core's cancel paths would otherwise 
 
 Both call RunPod `/cancel`.
 
+## Distributed runs
+
+The browser's request wrapper sends a prompt with a `DistributedSplit` whose `max_jobs` isn't 1 to `POST /cloud/distribute`, with `backend: "local"` from Run and `"cloud"` plus the endpoint from Cloud. Everything else keeps its route.
+
+`distribute.plan_rounds` reads only the API prompt:
+- round(node) is the maximum over its inputs, where an input from a Gather counts one more;
+- a round with a Split runs `max_jobs` jobs, otherwise one;
+- a round's targets (`partial_execution_targets`) are its Gathers plus its output nodes; rank 0 also runs the outputs that don't depend on the rank.
+
+It refuses, as `node_errors`:
+- different or connected `max_jobs`;
+- a Gather without a Split;
+- a Split right after a Split;
+- different `split` modes before one Gather;
+- a value from a Split used in a later round.
+
+`job_prompt` sets per job:
+- each Split's `rank` (-1 outside its round);
+- each Rank node's `rank` and `world_size`;
+- each Gather's `mode` and `parts`: `store` with a file under `temp/distributed/<run>/`, or `load` with the part files and the join mode, dropping its `values` link so nothing before it runs again.
+
+`DistributedRun` validates every round's prompt through the backend before submitting anything. It answers the request with the first job, then submits each round once the previous one succeeded. If a job fails or is cancelled, the rest of its round is cancelled and no further round is submitted; a toast (`cloud_run_distributed` event) says so.
+
+Backends:
+- **Local** (`local_backend.py`): queues like core `/prompt` and reads results from the history. Parts stay in the temp folder and are loaded as `… [temp]`.
+- **Cloud** (`CloudBackend` in `cloud.py`): submits through the same `submit_job` as `/cloud/prompt`. `replay` keeps a Gather's `distributed_parts` files out of the output folder and passes them to the next round as job `inputs` (bucket URL or base64). The worker deletes its part files once sent; the client deletes them from the bucket after the run.
+
+Part files (`.dpart`) are safetensors: tensors under keys, the structure as JSON metadata, so loading never unpickles. Gather only opens `.dpart` files inside the temp or input folder.
+
 ## Tests
 
 ```bash
 pytest tests
 ```
 
-`tests/pytest.ini` keeps pytest from importing the plugin package, which only works inside ComfyUI.
+`tests/pytest.ini` keeps pytest from importing the plugin package, which only works inside ComfyUI. `tests/test_parts.py` needs torch and safetensors and is skipped without them; run it with ComfyUI's Python, e.g. `uv run --python ../../.venv/bin/python --with pytest --with aiohttp python -m pytest tests`.
 
 The worker can be tested without the GUI:
 

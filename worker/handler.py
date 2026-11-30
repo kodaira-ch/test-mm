@@ -216,6 +216,10 @@ async def prompt_events(ws, prompt_id):
                 for chunk in inline_chunks(f, file_id):
                     yield [chunk]
                 event["files"].append({**f, "inline": file_id})
+        if event["type"] == "executed":  # a Gather's part is sent now; a warm worker shouldn't collect them
+            for f in output_files(data.get("output")):
+                if f["type"] == "temp" and f.get("subfolder", "").startswith("distributed/"):
+                    os.remove(local_path("temp", f["subfolder"], f["filename"]))
         batch.append(event)
         if event["type"] == "executing" and data.get("node") is None:
             yield batch

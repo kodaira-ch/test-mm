@@ -41,6 +41,7 @@ RUN pip install -r /tmp/worker-requirements.txt
 FOOTER = """\
 # Worker code last: editing it only rebuilds this layer.
 COPY worker /worker
+COPY worker/cloud_nodes /comfyui/custom_nodes/distributed_nodes
 CMD ["python", "/worker/handler.py"]
 """
 
