@@ -11,9 +11,9 @@ import nodes
 from server import PromptServer
 from .cloud import CloudBackend, CloudRun, error_response
 from . import manage, manifest, release
-from .distribute import BackendError, DistributedRun, PlanError, plan_rounds
+from .distribute import GATHER, SPLIT, BackendError, DistributedRun, PlanError, node_error, plan_rounds
 from .local_backend import LocalBackend
-from .worker.cloud_nodes import comfy_entrypoint  # noqa: F401  Split/Gather/Rank (distributed), also installed in every image
+from .worker import cloud_nodes
 from .manifest import PLUGIN_DIR, endpoint_names, load_manifest
 from .validate import listed_models, model_lists
 
@@ -21,6 +21,8 @@ BUCKET_KEYS = ("BUCKET_ENDPOINT", "BUCKET_NAME", "BUCKET_KEY", "BUCKET_SECRET") 
 ENV_KEYS = ("RUNPOD_API_KEY", *BUCKET_KEYS)
 ENV_FILE = os.path.join(PLUGIN_DIR, ".env")
 WEB_DIRECTORY = "./web"
+comfy_entrypoint = cloud_nodes.comfy_entrypoint  # Split/Gather/Rank (distributed), also installed in every image
+cloud_nodes.run_on_options = lambda: ["auto", "local", *endpoint_names()]
 
 
 def load_env():
@@ -89,33 +91,43 @@ runs = set()  # distributed runs in progress, so the Cloud cancel button also st
 
 @server.routes.post("/cloud/distribute")
 async def post_distribute(request):
-    """A prompt with Split (distributed) nodes, run as rounds of jobs: in the local queue (Run) or on RunPod (Cloud).
-    Answers like /prompt with the first job. Cloud never falls back to the local queue."""
+    """A prompt with Split (distributed) nodes, run as rounds of jobs. Each round runs where its nodes say, or where the
+    run was started: the local queue for Run, the selected endpoint for Cloud. Answers like /prompt with the first job.
+    Nothing falls back to another place."""
     json_data = server.trigger_on_prompt(await request.json())
     prompt = json_data.get("prompt")
     if not isinstance(prompt, dict):
         return error_response(400, "No prompt provided")
     server.node_replace_manager.apply_replacements(prompt)
+    names = endpoint_names()
+    default = (json_data.get("cloud_endpoint") or (names[0] if names else "")) if json_data.get("backend") == "cloud" else "local"
     try:
-        if json_data.get("backend") == "cloud":
-            if cloud is None:
-                return error_response(503, "Cloud Run is not configured", f"Set {', '.join(missing)} in {ENV_FILE}")
-            backend = CloudBackend(cloud, json_data)
-        else:
-            backend = LocalBackend(server, json_data)
         plan = plan_rounds(prompt, lambda kind: getattr(nodes.NODE_CLASS_MAPPINGS.get(kind), "OUTPUT_NODE", False) is True,
                            json_data.get("partial_execution_targets"))
         if not plan.rounds:
             return error_response(400, "Prompt has no outputs")
+        backends = {}
+        for place in {default if rnd.run_on == "auto" else rnd.run_on for rnd in plan.rounds}:
+            if place == "local":
+                backends[place] = LocalBackend(server, json_data)
+                continue
+            if cloud is None:
+                return error_response(503, "Cloud Run is not configured", f"Set {', '.join(missing)} in {ENV_FILE}")
+            if place not in names:
+                choosing = {n: node_error(prompt[n]["class_type"], f"Unknown cloud endpoint {place!r}", f"Available: {', '.join(names) or 'none'}")
+                            for n in prompt if prompt[n]["class_type"] in (SPLIT, GATHER) and prompt[n]["inputs"].get("run_on") == place}
+                return web.json_response({"error": {"type": "prompt_outputs_failed_validation", "message": f"Unknown cloud endpoint {place!r}",
+                                                    "details": "", "extra_info": {}}, "node_errors": choosing}, status=400)
+            backends[place] = CloudBackend(cloud, {**json_data, "cloud_endpoint": place})
         client_id = json_data.get("client_id")
-        run = DistributedRun(backend, plan, lambda message: server.send_sync("cloud_run_distributed", {"message": message}, client_id))
+        run = DistributedRun(backends, default, plan, lambda message: server.send_sync("cloud_run_distributed", {"message": message}, client_id))
         job = await run.start()
     except PlanError as e:
         return web.json_response({"error": {"type": "prompt_outputs_failed_validation", "message": "The distributed workflow can't be split",
                                             "details": "", "extra_info": {}}, "node_errors": e.node_errors}, status=400)
     except BackendError as e:
         return web.json_response({"error": e.error, "node_errors": e.node_errors}, status=e.status)
-    if json_data.get("backend") == "cloud":
+    if any(isinstance(b, CloudBackend) for b in backends.values()):
         runs.add(run)
         run.task.add_done_callback(lambda _: runs.discard(run))
     return web.json_response({"prompt_id": job.prompt_id, "number": job.number, "node_errors": {}})

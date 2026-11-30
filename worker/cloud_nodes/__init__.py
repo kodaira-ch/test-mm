@@ -14,6 +14,12 @@ from comfy_execution.graph_utils import ExecutionBlocker
 from .parts import batch_size, concat_batches, load_part, rank_range, save_part, slice_batch
 
 CATEGORY = "utils/distributed"
+RUN_ON_TOOLTIP = "Where this round's jobs run. auto: where the run was started, local for Run, the selected endpoint for Cloud."
+
+
+def run_on_options():
+    """Where a round can run. The Cloud Run plugin replaces this to add its endpoints; the jobs it sends always say auto."""
+    return ["auto", "local"]
 
 
 def part_path(name):
@@ -41,13 +47,14 @@ class DistributedSplit(io.ComfyNode):
                 io.Int.Input("max_jobs", default=2, min=1, tooltip="Number of jobs. A job without items, e.g. 4 jobs for 3 items, does nothing."),
                 io.Combo.Input("split", options=["list", "batch"],
                                tooltip="list: split the items of a list. batch: split one image, mask, latent or audio batch by its batch dimension."),
+                io.Combo.Input("run_on", options=run_on_options(), tooltip=RUN_ON_TOOLTIP),
                 io.Int.Input("rank", default=-1, min=-1, advanced=True, tooltip="Set per job by the Cloud Run plugin; -1 passes all values through."),
             ],
             outputs=[io.MatchType.Output(values, id="values", is_output_list=True)],
         )
 
     @classmethod
-    def execute(cls, values, max_jobs, split, rank):
+    def execute(cls, values, max_jobs, split, run_on, rank):
         world_size, split, rank = max_jobs[0], split[0], rank[0]
         if rank < 0:
             return io.NodeOutput(values)
@@ -77,6 +84,8 @@ class DistributedGather(io.ComfyNode):
             is_output_node=True,
             inputs=[
                 io.MatchType.Input("values", values, optional=True),
+                io.Combo.Input("run_on", options=run_on_options(),
+                               tooltip="Where the nodes after this Gather run, if no Split decides it. auto: where the run was started."),
                 io.Combo.Input("mode", options=["passthrough", "store", "load"], advanced=True, tooltip="Set per job by the Cloud Run plugin."),
                 io.String.Input("parts", default="", advanced=True, tooltip="Set per job by the Cloud Run plugin."),
             ],
@@ -84,7 +93,7 @@ class DistributedGather(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, mode, parts, values=None):
+    def execute(cls, run_on, mode, parts, values=None):
         mode, parts = mode[0], json.loads(parts[0] or "{}")
         if mode == "load":
             loaded = [load_part(part_path(name)) for name in parts["files"]]

@@ -1,9 +1,13 @@
-"""Runs the jobs of a distributed run in the local queue, one after another. Parts stay in the temp folder."""
+"""Runs the jobs of a distributed run in the local queue, one after another. Parts stay in the temp folder; parts of
+cloud rounds are fetched there first."""
 import asyncio
+import base64
 import os
 import shutil
 import time
 import uuid
+
+import aiohttp
 
 import execution
 import folder_paths
@@ -57,7 +61,7 @@ class LocalBackend:
             if history:
                 entry = history[job.prompt_id]
                 status = entry.get("status") or {}
-                parts = {node_id: f"{f['subfolder']}/{f['filename']}" for node_id, output in entry.get("outputs", {}).items()
+                parts = {node_id: {"temp": f"{f['subfolder']}/{f['filename']}"} for node_id, output in entry.get("outputs", {}).items()
                          for f in output.get("distributed_parts", [])}
                 return status.get("status_str") == "success" and status.get("completed", False), parts
             if not waiting:  # deleted from the queue before it ran
@@ -71,8 +75,29 @@ class LocalBackend:
         if any(item[1] == job.prompt_id for item in running):
             nodes.interrupt_processing()
 
-    def load_args(self, refs):
-        return [f"{ref} [temp]" for ref in refs], []
+    async def load_args(self, refs):
+        paths = []
+        for ref in refs:
+            paths.append(f"{ref['temp'] if 'temp' in ref else await self.fetch(ref)} [temp]")
+        return paths, []
+
+    async def fetch(self, ref):
+        """A part of a cloud round, from the bucket or inline, saved under the temp folder like a local one."""
+        temp = os.path.realpath(folder_paths.get_temp_directory())
+        path = os.path.realpath(os.path.join(temp, ref["path"]))
+        if os.path.commonpath((temp, path)) != temp:
+            raise ValueError(f"{ref['path']} is outside the temp folder")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if "data" in ref:
+            with open(path, "wb") as f:
+                f.write(base64.b64decode(ref["data"]))
+        else:
+            async with aiohttp.ClientSession() as session, session.get(ref["url"]) as r:
+                r.raise_for_status()
+                with open(path, "wb") as f:
+                    async for chunk in r.content.iter_chunked(1 << 20):
+                        f.write(chunk)
+        return ref["path"]
 
     async def cleanup(self, run_id):
         await asyncio.to_thread(shutil.rmtree, os.path.join(folder_paths.get_temp_directory(), "distributed", run_id), ignore_errors=True)

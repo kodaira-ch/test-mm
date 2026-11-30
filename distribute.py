@@ -1,9 +1,10 @@
-"""Distributed runs: a prompt with Split/Gather (distributed) nodes runs as rounds of jobs on a backend, the local queue
-or RunPod.
+"""Distributed runs: a prompt with Split/Gather (distributed) nodes runs as rounds of jobs, each round on a backend:
+the local queue or a RunPod endpoint.
 
 A round ends at a layer of Gathers. A round with a Split runs as max_jobs jobs, one per rank, otherwise as one job. Each
-Gather ending a round stores its part, and once every job of the round succeeded, the next round's jobs load all parts.
-No job waits for another. The planning here only reads the API prompt, so it's tested without ComfyUI.
+Gather ending a round stores its part, and once every job of the round succeeded, the next round's jobs load all parts,
+fetched from wherever the round that stored them ran. No job waits for another. The planning here only reads the API
+prompt, so it's tested without ComfyUI.
 """
 import asyncio
 import copy
@@ -30,6 +31,11 @@ class BackendError(Exception):
         self.status = status
 
 
+def node_error(class_type, message, details):
+    return {"errors": [{"type": "distributed_workflow", "message": message, "details": details, "extra_info": {}}],
+            "dependent_outputs": [], "class_type": class_type}
+
+
 def is_link(value):
     return isinstance(value, list) and len(value) == 2 and isinstance(value[0], str) and isinstance(value[1], int)
 
@@ -39,9 +45,10 @@ def is_distributed(prompt):
 
 
 class Round:
-    def __init__(self, index, jobs, gathers, shared_outputs, rank_outputs, loads):
+    def __init__(self, index, jobs, run_on, gathers, shared_outputs, rank_outputs, loads):
         self.index = index
         self.jobs = jobs
+        self.run_on = run_on  # "auto" (where the run was started), "local" or an endpoint name
         self.gathers = gathers  # stored at the end of this round
         self.shared_outputs = shared_outputs  # output nodes that don't depend on the rank: rank 0 runs them
         self.rank_outputs = rank_outputs
@@ -52,9 +59,8 @@ class Round:
 
 
 class Plan:
-    def __init__(self, prompt, world_size, rounds, round_of, join):
+    def __init__(self, prompt, rounds, round_of, join):
         self.prompt = prompt
-        self.world_size = world_size
         self.rounds = rounds
         self.round_of = round_of
         self.join = join  # Gather -> "list" or "batch", from its Splits
@@ -70,8 +76,10 @@ def plan_rounds(prompt, is_output_node, partial_targets=None):
         return [v[0] for v in prompt[node_id]["inputs"].values() if is_link(v) and v[0] in prompt]
 
     def error(node_id, message, details):
-        return {"errors": [{"type": "distributed_workflow", "message": message, "details": details, "extra_info": {}}],
-                "dependent_outputs": [], "class_type": kind(node_id)}
+        return node_error(kind(node_id), message, details)
+
+    def run_on(node_id):
+        return prompt[node_id]["inputs"].get("run_on", "auto")
 
     @functools.cache
     def round_of(node_id):
@@ -92,11 +100,17 @@ def plan_rounds(prompt, is_output_node, partial_targets=None):
     splits = [n for n in prompt if kind(n) == SPLIT]
     gathers = [n for n in prompt if kind(n) == GATHER]
     errors = {}
-    jobs = [prompt[s]["inputs"].get("max_jobs") for s in splits]
-    if any(not isinstance(j, int) or isinstance(j, bool) for j in jobs):
-        errors.update({s: error(s, "max_jobs must be set on the node", "Type a number instead of connecting it.") for s in splits})
-    elif len(set(jobs)) > 1:
-        errors.update({s: error(s, "All Split (distributed) nodes need the same max_jobs", f"Found {', '.join(map(str, sorted(set(jobs))))}.") for s in splits})
+    jobs = {}  # round -> {Split: max_jobs}
+    for s in splits:
+        value = prompt[s]["inputs"].get("max_jobs")
+        if not isinstance(value, int) or isinstance(value, bool):
+            errors[s] = error(s, "max_jobs must be set on the node", "Type a number instead of connecting it.")
+        else:
+            jobs.setdefault(round_of(s), {})[s] = value
+    for found in jobs.values():
+        if len(set(found.values())) > 1:
+            errors.update({s: error(s, "Splits of the same round need the same max_jobs", f"Found {', '.join(map(str, sorted(set(found.values()))))}.")
+                           for s in found})
     for node_id in prompt:
         for src in sources(node_id):
             if kind(src) == GATHER:
@@ -121,8 +135,6 @@ def plan_rounds(prompt, is_output_node, partial_targets=None):
     if errors:
         raise PlanError(errors)
 
-    world_size = jobs[0]
-    split_rounds = {round_of(s) for s in splits}
     outputs = [n for n in prompt if kind(n) != GATHER and is_output_node(kind(n)) and (partial_targets is None or n in partial_targets)]
     rounds = []
     for index in range(max(map(round_of, prompt)) + 1):
@@ -130,7 +142,7 @@ def plan_rounds(prompt, is_output_node, partial_targets=None):
         outs = [o for o in outputs if round_of(o) == index]
         if not ends and not outs:
             continue
-        per_rank = index in split_rounds
+        per_rank = index in jobs
         rank_outputs = [o for o in outs if per_rank and upstream(o, (SPLIT, RANK))]
         loads, stack, seen = [], ends + outs, set()
         while stack:  # the earlier Gathers these targets read, without passing through another Gather
@@ -142,8 +154,18 @@ def plan_rounds(prompt, is_output_node, partial_targets=None):
                     loads.append(s)
                 else:
                     stack.append(s)
-        rounds.append(Round(index, world_size if per_rank else 1, ends, [o for o in outs if o not in rank_outputs], rank_outputs, loads))
-    return Plan(prompt, world_size, rounds, {n: round_of(n) for n in prompt}, join)
+        # Where the round runs: set on its Splits or on the Gathers it reads; auto leaves it to the button pressed.
+        deciding = [n for n in loads + [s for s in splits if round_of(s) == index] if run_on(n) != "auto"]
+        places = {run_on(n) for n in deciding}
+        if len(places) > 1:
+            errors.update({n: error(n, "The nodes deciding where this round runs disagree", f"Found {', '.join(sorted(places))}: "
+                                    "set them to the same place, or all but one to auto.") for n in deciding})
+        where = places.pop() if len(places) == 1 else "auto"
+        rounds.append(Round(index, next(iter(jobs[index].values())) if per_rank else 1, where, ends,
+                            [o for o in outs if o not in rank_outputs], rank_outputs, loads))
+    if errors:
+        raise PlanError(errors)
+    return Plan(prompt, rounds, {n: round_of(n) for n in prompt}, join)
 
 
 def part_file(run_id, gather, rank):
@@ -155,10 +177,12 @@ def job_prompt(plan, rnd, rank, run_id, load_paths):
     prompt = copy.deepcopy(plan.prompt)
     for node_id, node in prompt.items():
         inputs = node["inputs"]
+        if node["class_type"] in (SPLIT, GATHER):
+            inputs["run_on"] = "auto"  # the orchestrator already placed the round; a worker doesn't know the endpoint names
         if node["class_type"] == SPLIT:
             inputs["rank"] = rank if plan.round_of[node_id] == rnd.index else -1
         elif node["class_type"] == RANK:
-            inputs["rank"], inputs["world_size"] = (rank, plan.world_size) if rnd.jobs > 1 else (0, 1)
+            inputs["rank"], inputs["world_size"] = (rank, rnd.jobs) if rnd.jobs > 1 else (0, 1)
         elif node["class_type"] == GATHER:
             if node_id in rnd.gathers:
                 inputs["mode"], inputs["parts"] = "store", json.dumps({"file": part_file(run_id, node_id, rank)})
@@ -171,17 +195,19 @@ def job_prompt(plan, rnd, rank, run_id, load_paths):
 
 
 class DistributedRun:
-    """Drives the rounds of one plan through a backend:
+    """Drives the rounds of one plan, each through the backend of its place ("local" or an endpoint name):
       validate(prompt, targets) -> (ok, error, node_errors)
       submit(prompt, targets, inputs) -> job with .prompt_id and .number; raises BackendError
       wait(job) -> (succeeded, {gather node id: part reference})
       cancel(job)
-      load_args(part references) -> (paths Gather loads, extra job inputs)
+      load_args(part references from any backend) -> (paths Gather loads, extra job inputs); async, may fetch the parts
       cleanup(run_id)
-    `notify(message)` reports a run that stopped after its first round, when no request is left to answer."""
+    `default` is the place of rounds set to auto. `notify(message)` reports a run that stopped after its first round,
+    when no request is left to answer."""
 
-    def __init__(self, backend, plan, notify):
-        self.backend = backend
+    def __init__(self, backends, default, plan, notify):
+        self.backends = backends
+        self.default = default
         self.plan = plan
         self.notify = notify
         self.run_id = uuid.uuid4().hex[:12]
@@ -189,11 +215,14 @@ class DistributedRun:
         self.cancelled = False
         self.task = None
 
+    def backend(self, rnd):
+        return self.backends[self.default if rnd.run_on == "auto" else rnd.run_on]
+
     async def start(self):
         """Validate every round, then submit the first. Returns the first job; raises BackendError."""
         for rnd in self.plan.rounds:
             prompt = job_prompt(self.plan, rnd, 0, self.run_id, {g: [] for g in rnd.loads})
-            ok, error, node_errors = await self.backend.validate(prompt, rnd.targets(0))
+            ok, error, node_errors = await self.backend(rnd).validate(prompt, rnd.targets(0))
             if not ok:
                 raise BackendError(error, node_errors)
         await self.submit(self.plan.rounds[0], {})
@@ -201,9 +230,10 @@ class DistributedRun:
         return self.running[0][1]
 
     async def submit(self, rnd, parts):
+        backend = self.backend(rnd)
         load_paths, inputs = {}, []
         for g in rnd.loads:
-            load_paths[g], extra = self.backend.load_args([parts[g][rank] for rank in sorted(parts.get(g, {}))])
+            load_paths[g], extra = await backend.load_args([parts[g][rank] for rank in sorted(parts.get(g, {}))])
             inputs += extra
         self.running = []
         for rank in range(rnd.jobs):
@@ -211,11 +241,11 @@ class DistributedRun:
             if not targets:
                 continue
             try:
-                job = await self.backend.submit(job_prompt(self.plan, rnd, rank, self.run_id, load_paths), targets, inputs)
+                job = await backend.submit(job_prompt(self.plan, rnd, rank, self.run_id, load_paths), targets, inputs)
             except BackendError:
                 await self.cancel()
                 raise
-            self.running.append((rank, job))
+            self.running.append((rank, job, backend))
 
     async def drive(self):
         parts = {}
@@ -229,7 +259,7 @@ class DistributedRun:
                     except BackendError as e:
                         self.notify(f"Stopped before round {i + 1} of {len(self.plan.rounds)}: {e.error['message']}. {e.error.get('details', '')}")
                         return
-                waits = {asyncio.ensure_future(self.backend.wait(job)): rank for rank, job in self.running}
+                waits = {asyncio.ensure_future(backend.wait(job)): rank for rank, job, backend in self.running}
                 while waits:
                     done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
                     for task in done:
@@ -248,9 +278,10 @@ class DistributedRun:
             await self.cancel()
             self.notify("The distributed run failed; see the ComfyUI log.")
         finally:
-            await self.backend.cleanup(self.run_id)
+            for backend in set(self.backends.values()):
+                await backend.cleanup(self.run_id)
 
     async def cancel(self, by_user=False):
         self.cancelled = self.cancelled or by_user
-        for _, job in self.running:
-            await self.backend.cancel(job)
+        for _, job, backend in self.running:
+            await backend.cancel(job)

@@ -363,6 +363,16 @@ class CloudRun:
             usage[prefix.rstrip("/")] = {"bytes": sum(o["Size"] for o in objects), "objects": len(objects)}
         return usage
 
+    def part_input(self, name):
+        """A Gather part of a local round as a job input: uploaded to the bucket, or inline. Returns (input, bucket key)."""
+        path = contained_path(os.path.realpath(folder_paths.get_temp_directory()), name)
+        if self.s3 is None:
+            with open(path, "rb") as f:
+                return {"path": name, "data": base64.b64encode(f.read()).decode()}, None
+        key = f"inputs/{name}"
+        self.s3.upload_file(path, self.bucket, key)
+        return {"path": name, "url": self.s3.generate_presigned_url("get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=URL_EXPIRY)}, key
+
     def delete_keys(self, keys):
         for i in range(0, len(keys), 1000):  # DeleteObjects takes at most 1000 keys
             self.s3.delete_objects(Bucket=self.bucket, Delete={"Objects": [{"Key": k} for k in keys[i:i + 1000]], "Quiet": True})
@@ -419,9 +429,15 @@ class CloudBackend:
         if job.prompt_id in self.cloud.jobs:
             await self.cloud.cancel(job.prompt_id)
 
-    def load_args(self, refs):
-        """Parts become job inputs, which the worker puts into its input folder."""
-        return [ref["path"] for ref in refs], refs
+    async def load_args(self, refs):
+        """Parts become job inputs, which the worker puts into its input folder. Parts of local rounds are uploaded first."""
+        inputs = []
+        for ref in refs:
+            if "temp" in ref:
+                ref, key = await asyncio.to_thread(self.cloud.part_input, ref["temp"])
+                self.keys += [key] if key else []
+            inputs.append(ref)
+        return [ref["path"] for ref in inputs], inputs
 
     async def cleanup(self, run_id):
         if self.cloud.s3 is not None and self.keys:

@@ -38,10 +38,10 @@ export const cloud = {
 
 // Cloud runs go through the frontend's own queuePrompt, so batching, widget updates, job tracking and error display
 // stay the same as for Run. The queue number is the only value that reaches the /prompt request body, so it marks a
-// cloud run, and the request is sent to /cloud/prompt instead. A prompt with a Split (distributed) node that splits
-// into several jobs goes to /cloud/distribute, from Run into the local queue, from Cloud to RunPod.
+// cloud run, and the request is sent to /cloud/prompt instead. A prompt with a Split (distributed) node goes to
+// /cloud/distribute, which runs each round where its nodes say, or where the button pressed says: Run local, Cloud RunPod.
 const CLOUD = "cloud";
-const splitsIntoJobs = (prompt) => Object.values(prompt ?? {}).some((node) => node.class_type === "DistributedSplit" && node.inputs.max_jobs !== 1);
+const splitsIntoJobs = (prompt) => Object.values(prompt ?? {}).some((node) => node.class_type === "DistributedSplit");
 const fetchApi = api.fetchApi.bind(api);
 api.fetchApi = (route, options) => {
   if (route === "/prompt" && options?.method === "POST") {

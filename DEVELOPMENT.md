@@ -163,30 +163,34 @@ Both call RunPod `/cancel`.
 
 ## Distributed runs
 
-The browser's request wrapper sends a prompt with a `DistributedSplit` whose `max_jobs` isn't 1 to `POST /cloud/distribute`, with `backend: "local"` from Run and `"cloud"` plus the endpoint from Cloud. Everything else keeps its route.
+The browser's request wrapper sends a prompt with a `DistributedSplit` to `POST /cloud/distribute`, with `backend: "local"` from Run and `"cloud"` plus the selected endpoint from Cloud. That button is the place of rounds set to `auto`. Everything else keeps its route.
 
 `distribute.plan_rounds` reads only the API prompt:
 - round(node) is the maximum over its inputs, where an input from a Gather counts one more;
-- a round with a Split runs `max_jobs` jobs, otherwise one;
+- a round with a Split runs its `max_jobs` jobs (all Splits of a round must agree), otherwise one;
+- a round's place is the `run_on` of its Splits and of the Gathers it loads, ignoring `auto`; disagreeing choices are node errors;
 - a round's targets (`partial_execution_targets`) are its Gathers plus its output nodes; rank 0 also runs the outputs that don't depend on the rank.
 
 It refuses, as `node_errors`:
-- different or connected `max_jobs`;
+- different `max_jobs` within a round, or a connected one;
 - a Gather without a Split;
 - a Split right after a Split;
 - different `split` modes before one Gather;
 - a value from a Split used in a later round.
 
 `job_prompt` sets per job:
+- `run_on` to `auto` everywhere, so jobs never carry endpoint names (the image's dropdown only has `auto` and `local`; locally the plugin replaces `cloud_nodes.run_on_options` to list the endpoints);
 - each Split's `rank` (-1 outside its round);
 - each Rank node's `rank` and `world_size`;
 - each Gather's `mode` and `parts`: `store` with a file under `temp/distributed/<run>/`, or `load` with the part files and the join mode, dropping its `values` link so nothing before it runs again.
 
-`DistributedRun` validates every round's prompt through the backend before submitting anything. It answers the request with the first job, then submits each round once the previous one succeeded. If a job fails or is cancelled, the rest of its round is cancelled and no further round is submitted; a toast (`cloud_run_distributed` event) says so.
+The route creates one backend per place; an unknown endpoint is marked on the nodes naming it, and a cloud place without credentials fails the request. `DistributedRun` validates every round's prompt through its place's backend before submitting anything. It answers the request with the first job, then submits each round once the previous one succeeded. If a job fails or is cancelled, the rest of its round is cancelled and no further round is submitted; a toast (`cloud_run_distributed` event) says so.
 
 Backends:
 - **Local** (`local_backend.py`): queues like core `/prompt` and reads results from the history. Parts stay in the temp folder and are loaded as `… [temp]`.
 - **Cloud** (`CloudBackend` in `cloud.py`): submits through the same `submit_job` as `/cloud/prompt`. `replay` keeps a Gather's `distributed_parts` files out of the output folder and passes them to the next round as job `inputs` (bucket URL or base64). The worker deletes its part files once sent; the client deletes them from the bucket after the run.
+
+Part references are `{"temp": path}` from the local backend and `{"path", "url" | "data"}` from a cloud one. `load_args` takes both: the local backend downloads cloud parts into its temp folder, the cloud backend uploads local parts to the bucket under `inputs/distributed/…` (or sends them inline). Cloud parts go to another endpoint unchanged.
 
 Part files (`.dpart`) are safetensors: tensors under keys, the structure as JSON metadata, so loading never unpickles. Gather only opens `.dpart` files inside the temp or input folder.
 

@@ -14,12 +14,12 @@ def node(class_type, **inputs):
     return {"class_type": class_type, "inputs": inputs}
 
 
-def split(source, max_jobs=3, mode="list"):
-    return node(SPLIT, values=[source, 0], max_jobs=max_jobs, split=mode, rank=-1)
+def split(source, max_jobs=3, mode="list", run_on="auto"):
+    return node(SPLIT, values=[source, 0], max_jobs=max_jobs, split=mode, run_on=run_on, rank=-1)
 
 
-def gather(source):
-    return node(GATHER, values=[source, 0], mode="passthrough", parts="")
+def gather(source, run_on="auto"):
+    return node(GATHER, values=[source, 0], run_on=run_on, mode="passthrough", parts="")
 
 
 def plan(prompt, targets=None):
@@ -83,7 +83,7 @@ def test_partial_targets_limit_outputs():
 
 
 @pytest.mark.parametrize("change, bad, message", [
-    (lambda p: p["6"]["inputs"].update(max_jobs=4), "2", "same max_jobs"),
+    (lambda p: p.update({"11": split("1", max_jobs=4), "12": node("Mix", a=["3", 0], b=["11", 0]), "13": gather("12")}), "2", "same max_jobs"),
     (lambda p: p["2"]["inputs"].update(max_jobs=["1", 0]), "2", "set on the node"),
     (lambda p: p["9"]["inputs"].update(extra=["3", 0]), "9", "after a Gather"),
     (lambda p: p.update({"11": gather("1")}), "11", "needs a Split"),
@@ -96,3 +96,36 @@ def test_errors(change, bad, message):
     with pytest.raises(PlanError) as e:
         plan(prompt)
     assert message in e.value.node_errors[bad]["errors"][0]["message"]
+
+
+def test_max_jobs_per_round():
+    prompt = two_rounds()
+    prompt["6"]["inputs"]["max_jobs"] = 2
+    p = plan(prompt)
+    assert [r.jobs for r in p.rounds] == [3, 2, 1]
+    prompt["12"] = node(RANK)
+    prompt["7"]["inputs"]["seed"] = ["12", 0]
+    p = plan(prompt)
+    assert job_prompt(p, p.rounds[1], 1, "run", {"5": []})["12"]["inputs"] == {"rank": 1, "world_size": 2}
+
+
+def test_run_on():
+    prompt = two_rounds()
+    prompt["2"]["inputs"]["run_on"] = "small-gpus"
+    prompt["6"]["inputs"]["run_on"] = "big-gpus"
+    prompt["8"]["inputs"]["run_on"] = "local"  # the round after the last Gather, e.g. an XY plot
+    p = plan(prompt)
+    assert [r.run_on for r in p.rounds] == ["small-gpus", "big-gpus", "local"]
+    assert job_prompt(p, p.rounds[0], 0, "run", {})["2"]["inputs"]["run_on"] == "auto"  # jobs never carry endpoint names
+    prompt["6"]["inputs"]["run_on"] = "auto"
+    prompt["5"]["inputs"]["run_on"] = "big-gpus"  # an auto Split leaves it to the Gather before its round
+    assert [r.run_on for r in plan(prompt).rounds] == ["small-gpus", "big-gpus", "local"]
+
+
+def test_run_on_conflict():
+    prompt = two_rounds()
+    prompt["5"]["inputs"]["run_on"] = "local"
+    prompt["6"]["inputs"]["run_on"] = "big-gpus"
+    with pytest.raises(PlanError) as e:
+        plan(prompt)
+    assert set(e.value.node_errors) == {"5", "6"} and "disagree" in e.value.node_errors["6"]["errors"][0]["message"]
