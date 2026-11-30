@@ -2,6 +2,10 @@
 
 What changed in each version, newest first. The Cloud tab shows the sections of a plugin update before you install it, and the new ones once after updating. Each release starts with a line `## <version> (<date>)`.
 
+## 0.4.0 (2026-11-30)
+
+- Test Update: nothing changed.
+
 ## 0.3.0 (2026-11-30)
 
 - Release notes: the Cloud tab shows what an available plugin update brings, and what's new once you've updated.
