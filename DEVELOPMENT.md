@@ -167,12 +167,12 @@ The browser's request wrapper sends a prompt with a `DistributedSplit` to `POST 
 
 `distribute.plan_rounds` reads only the API prompt:
 - round(node) is the maximum over its inputs, where an input from a Gather counts one more;
-- a round with a Split runs its `max_jobs` jobs (all Splits of a round must agree), otherwise one;
+- a round with a Split runs its `num_jobs` jobs (input id `max_jobs`; all Splits of a round must agree), otherwise one. Jobs without items stop at the Split, since the list length is often only known while the job runs;
 - a round's place is the `run_on` of its Splits and of the Gathers it loads, ignoring `auto`; disagreeing choices are node errors;
 - a round's targets (`partial_execution_targets`) are its Gathers plus its output nodes; rank 0 also runs the outputs that don't depend on the rank.
 
 It refuses, as `node_errors`:
-- different `max_jobs` within a round, or a connected one;
+- different `num_jobs` within a round, or a connected one;
 - a Gather without a Split;
 - a Split right after a Split;
 - different `split` modes before one Gather;

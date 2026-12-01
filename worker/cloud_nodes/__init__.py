@@ -64,14 +64,17 @@ class DistributedSplit(io.ComfyNode):
             node_id="DistributedSplit",
             display_name="Distribute",
             category=CATEGORY,
-            description="Runs the rest of the workflow as up to max_jobs jobs, each on its share of the values, until a Collect "
+            description="Runs the rest of the workflow as num_jobs jobs, each on its share of the values, until a Collect "
                         "joins them again. Up to four lists of the same length are shared out alike. Run puts the jobs into the "
                         "local queue, Cloud runs them on RunPod workers.",
             is_input_list=True,
             accept_all_inputs=True,
             inputs=[
                 *inputs,
-                io.Int.Input("max_jobs", default=2, min=1, tooltip="Number of jobs. A job without items, e.g. 4 jobs for 3 items, does nothing."),
+                # Shown as num_jobs; the id stays max_jobs, so saved workflows keep working.
+                io.Int.Input("max_jobs", display_name="num_jobs", default=2, min=1,
+                             tooltip="Number of jobs. The list is often made while the workflow runs, so this can't follow its length: "
+                                     "a job without items, e.g. the 4th of 4 jobs for 3 items, stops at the Distribute and does nothing."),
                 io.Combo.Input("split", options=["list", "batch"],
                                tooltip="list: share out the items of a list. batch: share out the images, masks, latents or audio of one batch."),
                 io.Combo.Input("run_on", options=run_on_options(), tooltip=RUN_ON_TOOLTIP),

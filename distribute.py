@@ -1,7 +1,7 @@
 """Distributed runs: a prompt with Distribute/Collect nodes (called Split/Gather in this code) runs as rounds of jobs, each round on a backend:
 the local queue or a RunPod endpoint.
 
-A round ends at a layer of Gathers. A round with a Split runs as max_jobs jobs, one per rank, otherwise as one job. Each
+A round ends at a layer of Gathers. A round with a Split runs as num_jobs jobs (the input max_jobs), one per rank, otherwise as one job. Each
 Gather ending a round stores its part, and once every job of the round succeeded, the next round's jobs load all parts,
 fetched from wherever the round that stored them ran. No job waits for another. The planning here only reads the API
 prompt, so it's tested without ComfyUI.
@@ -106,12 +106,12 @@ def plan_rounds(prompt, is_output_node, partial_targets=None):
     for s in splits:
         value = prompt[s]["inputs"].get("max_jobs")
         if not isinstance(value, int) or isinstance(value, bool):
-            errors[s] = error(s, "max_jobs must be set on the node", "Type a number instead of connecting it.")
+            errors[s] = error(s, "num_jobs must be set on the node", "Type a number instead of connecting it.")
         else:
             jobs.setdefault(round_of(s), {})[s] = value
     for found in jobs.values():
         if len(set(found.values())) > 1:
-            errors.update({s: error(s, "Distribute nodes of the same round need the same max_jobs", f"Found {', '.join(map(str, sorted(set(found.values()))))}.")
+            errors.update({s: error(s, "Distribute nodes of the same round need the same num_jobs", f"Found {', '.join(map(str, sorted(set(found.values()))))}.")
                            for s in found})
     for node_id in prompt:
         for src in sources(node_id):

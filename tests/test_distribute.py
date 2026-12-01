@@ -86,7 +86,7 @@ def test_partial_targets_limit_outputs():
 
 
 @pytest.mark.parametrize("change, bad, message", [
-    (lambda p: p.update({"11": split("1", max_jobs=4), "12": node("Mix", a=["3", 0], b=["11", 0]), "13": gather("12")}), "2", "same max_jobs"),
+    (lambda p: p.update({"11": split("1", max_jobs=4), "12": node("Mix", a=["3", 0], b=["11", 0]), "13": gather("12")}), "2", "same num_jobs"),
     (lambda p: p["2"]["inputs"].update(max_jobs=["1", 0]), "2", "set on the node"),
     (lambda p: p["9"]["inputs"].update(extra=["3", 0]), "9", "after a Collect"),
     (lambda p: p.update({"11": gather("1")}), "11", "needs a Distribute"),
