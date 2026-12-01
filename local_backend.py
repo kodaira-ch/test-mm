@@ -1,5 +1,5 @@
 """Runs the jobs of a distributed run in the local queue, one after another. Parts stay in the temp folder; parts of
-cloud rounds are fetched there first, and those copies are removed after the run."""
+cloud rounds are fetched there first."""
 import asyncio
 import base64
 import os
@@ -35,7 +35,6 @@ class LocalBackend:
         metadata = valid_workflow_metadata(json_data) or workflow_metadata_from_prompt(self.extra_data)
         if metadata is not None:
             self.extra_data["workflow_metadata"] = metadata
-        self.fetched = []  # copies of cloud parts in the temp folder
 
     async def validate(self, prompt, targets):
         valid = await execution.validate_prompt(str(uuid.uuid4()), prompt, targets)
@@ -85,25 +84,26 @@ class LocalBackend:
         if "temp" in ref:
             return ref
         path = temp_path(ref["path"])
-        self.fetched.append(path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if "data" in ref:
             with open(path, "wb") as f:
                 f.write(base64.b64decode(ref["data"]))
-        else:
+            return {"temp": ref["path"]}
+        try:
             async with aiohttp.ClientSession() as session, session.get(ref["url"]) as r:
                 r.raise_for_status()
                 with open(path, "wb") as f:
                     async for chunk in r.content.iter_chunked(1 << 20):
                         f.write(chunk)
+        except BaseException:  # also cancelled when the run stops: no half part is left behind
+            remove_part_file(path)
+            raise
         return {"temp": ref["path"]}
 
     def load_args(self, refs):
         return [f"{ref['temp']} [temp]" for ref in refs], []
 
     async def cleanup(self, run_id):
-        for path in self.fetched:
-            remove_part_file(path)
         run = temp_path(f"distributed/{run_id}")
         for folder, _, _ in sorted(os.walk(run), reverse=True):  # e.g. a Collect that failed before writing its part
             if not os.listdir(folder):
@@ -129,5 +129,5 @@ def remove_part_file(path):
 
 
 def discard_part(ref):
-    """Remove a part a local job made, once no run will reuse it."""
+    """Remove a part a local job made or fetched, once no run will reuse it."""
     remove_part_file(temp_path(ref["temp"]))

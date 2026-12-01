@@ -190,13 +190,31 @@ class FakeBackend:
         pass
 
 
-def run_with(prompt, kept, state=None):
+class BucketBackend(FakeBackend):
+    """Like FakeBackend, but parts from elsewhere are uploaded first."""
+
+    def __init__(self):
+        super().__init__()
+        self.uploaded = []
+
+    async def prefetch(self, ref):
+        if "temp" not in ref:
+            return ref
+        self.uploaded.append(ref["temp"])
+        return {"path": ref["temp"], "url": "u", "key": f"inputs/{ref['temp']}"}
+
+    def load_args(self, refs):
+        return [ref["path"] for ref in refs], refs
+
+
+def run_with(prompt, kept, state=None, remote=None):
     backend = FakeBackend()
 
     async def node_state(job_prompt):
         return state or {}
 
-    run = DistributedRun({"local": backend}, "local", plan(prompt), lambda message: None, lambda message: None,
+    backends = {"local": backend, **({"remote": remote} if remote else {})}
+    run = DistributedRun(backends, "local", plan(prompt), lambda message: None, lambda message: None,
                          kept=kept, node_state=node_state)
 
     async def go():
@@ -225,3 +243,18 @@ def test_unchanged_rounds_are_reused():
 def test_nodes_that_always_change_are_never_reused():
     first, _ = run_with(two_rounds(), {}, state={"1": float("nan")})
     assert run_with(two_rounds(), first.fingerprints, state={"1": float("nan")})[1] == 7
+
+
+def test_moved_parts_are_kept_with_them():
+    prompt = two_rounds()
+    prompt["8"]["inputs"]["run_on"] = "remote"  # the last round, e.g. an XY plot, elsewhere
+    remote = BucketBackend()
+    first, _ = run_with(prompt, {}, remote=remote)
+    assert len(remote.uploaded) == 3 and len(first.produced) == 3 + 3 + 3  # the parts of both rounds, and the copies
+    assert sum(len(c) for entry in first.fingerprints.values() for c in entry["copies"].values()) == 3
+    remote = BucketBackend()
+    again, _ = run_with(prompt, first.fingerprints, remote=remote)
+    assert remote.uploaded == [] and len(remote.submitted) == 1 and again.produced == []  # nothing moved again
+    assert again.fingerprints.keys() == first.fingerprints.keys()
+    assert {c["key"] for entry in again.fingerprints.values() for copies in entry["copies"].values() for c in copies.values()} == \
+           {f"inputs/job{i}/8" for i in (3, 4, 5)}

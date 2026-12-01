@@ -224,15 +224,16 @@ class DistributedRun:
       prefetch(part reference from any backend) -> its own reference; async, moves the part to this backend
       load_args(own part references) -> (paths Gather loads, extra job inputs)
       identity() -> what the results of this place depend on besides the prompt, e.g. the image version; async
-      cleanup(run_id): removes the moved copies of parts; the parts themselves are kept or discarded by the caller
+      cleanup(run_id): removes what the run left behind besides parts and their copies, which the caller keeps or discards
     `default` is the place of rounds set to auto. `notify(message)` reports a run that stopped after its first round,
     when no request is left to answer; `progress(message or None)` shows or ends a wait for parts between rounds.
 
     Jobs whose result can't have changed since the last run of the same workflow are skipped and their parts reused:
-    `kept` maps a job's fingerprint to its parts {"parts": {Gather: reference}, "place"} from that run, `node_state(prompt)`
-    returns the IS_CHANGED values of a prompt's nodes, and `refresh(reference)` renews a kept reference (e.g. a URL).
-    The final round always runs, so a run always shows its outputs. Afterwards `fingerprints` holds the jobs of this run
-    for the next one, and `produced` the parts this run made itself."""
+    `kept` maps a job's fingerprint to its parts {"parts": {Gather: reference}, "place", "copies": {Gather: {place:
+    reference}}} from that run, the copies being parts moved to other places. `node_state(prompt)` returns the IS_CHANGED
+    values of a prompt's nodes, and `refresh(reference)` renews a kept reference (e.g. a URL). The final round always
+    runs, so a run always shows its outputs. Afterwards `fingerprints` holds the jobs of this run for the next one, and
+    `produced` the parts and copies this run made itself."""
 
     def __init__(self, backends, default, plan, notify, progress, kept=None, node_state=None, refresh=None):
         self.backends = backends
@@ -247,9 +248,10 @@ class DistributedRun:
         self.running = []
         self.parts = {}  # Gather -> {job index: part reference}
         self.part_fingerprints = {}  # (Gather, job index) -> fingerprint of the job that made the part, None if not reusable
-        self.fetching = {}  # (round index, Gather, rank) -> task moving that part to the round's backend
-        self.fingerprints = {}  # fingerprint -> {"parts", "place"} of every reusable job of this run
-        self.produced = []  # (place, reference) of the parts made in this run
+        self.fetching = {}  # (place, Gather, rank) -> task moving that part there
+        self.copies = {}  # (Gather, rank) -> {place: reference} of the part's copies that can be kept
+        self.fingerprints = {}  # fingerprint -> {"parts", "place", "copies"} of every reusable job of this run
+        self.produced = []  # (place, reference) of the parts and copies made in this run
         self.first = 0  # index of the first round with a job; the rounds before it were reused
         self.completed = False
         self.cancelled = False
@@ -262,16 +264,30 @@ class DistributedRun:
         return self.backends[self.place(rnd)]
 
     def prefetch(self, after, gather, rank, ref):
-        """Start moving a part to every later round that reads it, as soon as its job is done."""
+        """Start moving a part to every place a later round reads it, as soon as its job is done."""
         for later in self.plan.rounds[after + 1:]:
-            if gather in later.loads:
-                self.fetching[(later.index, gather, rank)] = asyncio.ensure_future(self.backend(later).prefetch(ref))
+            key = (self.place(later), gather, rank)
+            if gather in later.loads and key not in self.fetching:
+                self.fetching[key] = asyncio.ensure_future(self.move(key[0], ref, self.copies[(gather, rank)]))
 
-    def store(self, i, rank, fingerprint, job_parts):
+    async def move(self, place, ref, copies):
+        if place in copies:  # moved there by the run it was kept from
+            return copies[place]
+        moved = await self.backends[place].prefetch(ref)
+        if moved is not ref and ("temp" in moved or "key" in moved):  # inline copies travel with each job
+            copies[place] = moved
+            self.produced.append((place, moved))
+        return moved
+
+    def store(self, i, rank, fingerprint, job_parts, copies=None):
         for g, ref in job_parts.items():
             self.parts.setdefault(g, {})[rank] = ref
             self.part_fingerprints[(g, rank)] = fingerprint
+            self.copies[(g, rank)] = {place: self.refresh(copy) for place, copy in (copies or {}).get(g, {}).items()}
             self.prefetch(i, g, rank, ref)
+        if fingerprint is not None:
+            self.fingerprints[fingerprint] = {"parts": job_parts, "place": self.place(self.plan.rounds[i]),
+                                              "copies": {g: self.copies[(g, rank)] for g in job_parts}}
 
     async def fingerprint(self, rnd, rank):
         """What a job's result depends on, or None if it can't be reused."""
@@ -308,7 +324,7 @@ class DistributedRun:
     async def submit(self, i):
         rnd = self.plan.rounds[i]
         backend = self.backend(rnd)
-        keys = [(rnd.index, g, rank) for g in rnd.loads for rank in sorted(self.parts.get(g, {}))]
+        keys = [(self.place(rnd), g, rank) for g in rnd.loads for rank in sorted(self.parts.get(g, {}))]
         pending = [self.fetching[k] for k in keys if not self.fetching[k].done()]
         if pending:
             self.progress(f"Round {i + 1} of {len(self.plan.rounds)}: moving {len(pending)} part(s) to {self.place(rnd)}")
@@ -321,7 +337,7 @@ class DistributedRun:
         load_paths, inputs = {}, []
         for g in rnd.loads:
             jobs = sorted(self.parts.get(g, {}))  # jobs without items stored nothing
-            files, extra = backend.load_args([self.fetching[(rnd.index, g, job)].result() for job in jobs])
+            files, extra = backend.load_args([self.fetching[(self.place(rnd), g, job)].result() for job in jobs])
             load_paths[g] = {"files": files, "jobs": jobs}
             inputs += extra
         self.running = []
@@ -333,8 +349,7 @@ class DistributedRun:
             fingerprint = await self.fingerprint(rnd, rank) if reusable else None
             if fingerprint in self.kept:
                 kept = self.kept[fingerprint]
-                self.fingerprints[fingerprint] = kept
-                self.store(i, rank, fingerprint, {g: self.refresh(ref) for g, ref in kept["parts"].items()})
+                self.store(i, rank, fingerprint, {g: self.refresh(ref) for g, ref in kept["parts"].items()}, kept["copies"])
                 continue
             try:
                 job = await backend.submit(job_prompt(self.plan, rnd, rank, self.run_id, load_paths), targets, inputs)
@@ -370,8 +385,6 @@ class DistributedRun:
                             if i + 1 < len(self.plan.rounds) and not self.cancelled:
                                 self.notify(f"A job of round {i + 1} of {len(self.plan.rounds)} failed, so the remaining rounds didn't run.")
                             return
-                        if fingerprint is not None:
-                            self.fingerprints[fingerprint] = {"parts": job_parts, "place": self.place(self.plan.rounds[i])}
                         self.store(i, rank, fingerprint, job_parts)
             self.completed = True
         except Exception:

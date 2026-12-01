@@ -369,14 +369,14 @@ class CloudRun:
         return usage
 
     def part_input(self, name):
-        """A Gather part of a local round as a job input: uploaded to the bucket, or inline. Returns (input, bucket key)."""
+        """A Gather part of a local round as a job input: uploaded to the bucket (with its key), or inline."""
         path = contained_path(os.path.realpath(folder_paths.get_temp_directory()), name)
         if self.s3 is None:
             with open(path, "rb") as f:
-                return {"path": name, "data": base64.b64encode(f.read()).decode()}, None
+                return {"path": name, "data": base64.b64encode(f.read()).decode()}
         key = f"inputs/{name}"
         self.s3.upload_file(path, self.bucket, key)
-        return {"path": name, "url": self.s3.generate_presigned_url("get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=URL_EXPIRY)}, key
+        return {"path": name, "url": self.presign(key), "key": key}
 
     def presign(self, key):
         return self.s3.generate_presigned_url("get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=URL_EXPIRY)
@@ -415,7 +415,6 @@ class CloudBackend:
         self.cloud = cloud
         self.json_data = json_data
         self.name, self.manifest = cloud.endpoint(json_data)
-        self.keys = []  # bucket keys of local parts uploaded for this run
         self.image = None
 
     async def validate(self, prompt, targets):
@@ -450,14 +449,11 @@ class CloudBackend:
         """Parts of local rounds are uploaded to the bucket, or inlined; cloud parts work on any endpoint as they are."""
         if "temp" not in ref:
             return ref
-        ref, key = await asyncio.to_thread(self.cloud.part_input, ref["temp"])
-        self.keys += [key] if key else []
-        return ref
+        return await asyncio.to_thread(self.cloud.part_input, ref["temp"])
 
     def load_args(self, refs):
         """Parts become job inputs, which the worker puts into its input folder."""
         return [ref["path"] for ref in refs], refs
 
     async def cleanup(self, run_id):
-        if self.cloud.s3 is not None and self.keys:
-            await asyncio.to_thread(self.cloud.delete_keys, self.keys)
+        pass  # uploaded parts are copies, kept or discarded with their parts

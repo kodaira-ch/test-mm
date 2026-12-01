@@ -91,8 +91,8 @@ if cloud is not None:
 
 
 runs = set()  # distributed runs in progress, so the Cloud cancel button also stops their next rounds
-# Workflow id -> the reusable jobs of its last finished distributed run: {fingerprint: {"parts", "place"}}. Only the
-# references live here; the parts stay in the temp folder or the bucket until a later run replaces them.
+# Workflow id -> the reusable jobs of its last finished distributed run: {fingerprint: {"parts", "place", "copies"}}. Only
+# the references live here; the parts and their copies stay in the temp folder or the bucket until a later run replaces them.
 last_runs = {}
 
 
@@ -111,6 +111,10 @@ def refresh_part(ref):
     return {**ref, "url": cloud.presign(ref["key"])} if "key" in ref else ref
 
 
+def entry_refs(entry):
+    return list(entry["parts"].values()) + [ref for copies in entry["copies"].values() for ref in copies.values()]
+
+
 def part_id(ref):
     return ref.get("temp") or ref.get("key") or id(ref)
 
@@ -126,13 +130,13 @@ async def discard_parts(refs):
 
 async def keep_or_discard(run, workflow):
     """After a run: a finished one replaces its workflow's last run, so only its parts are kept (local ones in the temp
-    folder, bucket ones; inline parts can't be kept). A failed one removes the parts it made, so the last finished run's
-    stay usable for the next attempt."""
+    folder, bucket ones, and their copies moved to other places; inline parts can't be kept). A failed one removes the
+    parts and copies it made, so the last finished run's stay usable for the next attempt."""
     stale = [ref for _, ref in run.produced]
     if run.completed and workflow:
         keep = {fp: entry for fp, entry in run.fingerprints.items() if all("temp" in ref or "key" in ref for ref in entry["parts"].values())}
-        kept = {part_id(ref) for entry in keep.values() for ref in entry["parts"].values()}
-        previous = [ref for entry in last_runs.get(workflow, {}).values() for ref in entry["parts"].values()]
+        kept = {part_id(ref) for entry in keep.values() for ref in entry_refs(entry)}
+        previous = [ref for entry in last_runs.get(workflow, {}).values() for ref in entry_refs(entry)]
         last_runs[workflow] = keep
         stale = [ref for ref in previous + stale if part_id(ref) not in kept]
     await discard_parts(stale)
