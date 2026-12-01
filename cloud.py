@@ -18,6 +18,7 @@ import execution
 import folder_paths
 from comfy_execution.jobs import validate_job_id
 from server import valid_workflow_metadata, workflow_metadata_from_prompt
+from . import release
 from .distribute import BackendError
 from .manifest import ENDPOINTS_DIR, endpoint_names, load_manifest
 from .validate import runtime_entries, validate_cloud_prompt
@@ -70,7 +71,6 @@ class CloudJob:
         self.outputs = {}
         self.meta = {}
         self.parts = {}  # Gather node -> its part as a job input for the next round of a distributed run
-        self.part_keys = []  # bucket keys of those parts
         self.number = None
         self.ended = False  # the worker sent the prompt's final event; RunPod marks the job COMPLETED a few seconds later
         self.succeeded = False
@@ -283,8 +283,7 @@ class CloudRun:
                 files = [f for f in files if f is not file]
                 path = f"{part['subfolder']}/{part['filename']}"
                 if "url" in file:
-                    job.parts[data["node"]] = {"path": path, "url": file["url"]}
-                    job.part_keys.append(f"outputs/{job.prompt_id}/temp/{path}")
+                    job.parts[data["node"]] = {"path": path, "url": file["url"], "key": f"outputs/{job.prompt_id}/temp/{path}"}
                 else:
                     raw = b"".join(base64.b64decode(chunk) for chunk in job.chunks.pop(file["inline"]))
                     job.parts[data["node"]] = {"path": path, "data": base64.b64encode(raw).decode()}
@@ -379,6 +378,9 @@ class CloudRun:
         self.s3.upload_file(path, self.bucket, key)
         return {"path": name, "url": self.s3.generate_presigned_url("get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=URL_EXPIRY)}, key
 
+    def presign(self, key):
+        return self.s3.generate_presigned_url("get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=URL_EXPIRY)
+
     def delete_keys(self, keys):
         for i in range(0, len(keys), 1000):  # DeleteObjects takes at most 1000 keys
             self.s3.delete_objects(Bucket=self.bucket, Delete={"Objects": [{"Key": k} for k in keys[i:i + 1000]], "Quiet": True})
@@ -413,7 +415,8 @@ class CloudBackend:
         self.cloud = cloud
         self.json_data = json_data
         self.name, self.manifest = cloud.endpoint(json_data)
-        self.keys = []
+        self.keys = []  # bucket keys of local parts uploaded for this run
+        self.image = None
 
     async def validate(self, prompt, targets):
         valid = await validate_cloud_prompt(str(uuid.uuid4()), prompt, targets, self.manifest, self.name)
@@ -428,8 +431,16 @@ class CloudBackend:
 
     async def wait(self, job):
         await asyncio.shield(job.task)
-        self.keys += job.part_keys
         return job.succeeded, job.parts
+
+    async def identity(self):
+        """The endpoint and its deployed commit: after a deploy, nothing of an earlier run is reused."""
+        if self.image is None:
+            try:
+                self.image = (await release.run("git", "ls-remote", "origin", f"refs/heads/{release.deploy_branch(self.name)}")).split("\t")[0]
+            except (release.GitError, asyncio.TimeoutError):
+                return None
+        return f"{self.name} {self.image}"
 
     async def cancel(self, job):
         if job.prompt_id in self.cloud.jobs:

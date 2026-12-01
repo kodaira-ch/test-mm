@@ -9,6 +9,7 @@ prompt, so it's tested without ComfyUI.
 import asyncio
 import copy
 import functools
+import hashlib
 import json
 import logging
 import time
@@ -207,6 +208,13 @@ def job_prompt(plan, rnd, rank, run_id, load_paths):
     return {node_id: node for node_id, node in prompt.items() if node_id in needed}
 
 
+def has_nan(value):
+    """IS_CHANGED values with NaN mean "always changed": ComfyUI never reuses such a node's result."""
+    if isinstance(value, float):
+        return value != value
+    return isinstance(value, (list, tuple)) and any(map(has_nan, value))
+
+
 class DistributedRun:
     """Drives the rounds of one plan, each through the backend of its place ("local" or an endpoint name):
       validate(prompt, targets) -> (ok, error, node_errors)
@@ -215,19 +223,35 @@ class DistributedRun:
       cancel(job)
       prefetch(part reference from any backend) -> its own reference; async, moves the part to this backend
       load_args(own part references) -> (paths Gather loads, extra job inputs)
-      cleanup(run_id)
+      identity() -> what the results of this place depend on besides the prompt, e.g. the image version; async
+      cleanup(run_id): removes the moved copies of parts; the parts themselves are kept or discarded by the caller
     `default` is the place of rounds set to auto. `notify(message)` reports a run that stopped after its first round,
-    when no request is left to answer; `progress(message or None)` shows or ends a wait for parts between rounds."""
+    when no request is left to answer; `progress(message or None)` shows or ends a wait for parts between rounds.
 
-    def __init__(self, backends, default, plan, notify, progress):
+    Jobs whose result can't have changed since the last run of the same workflow are skipped and their parts reused:
+    `kept` maps a job's fingerprint to its parts {"parts": {Gather: reference}, "place"} from that run, `node_state(prompt)`
+    returns the IS_CHANGED values of a prompt's nodes, and `refresh(reference)` renews a kept reference (e.g. a URL).
+    The final round always runs, so a run always shows its outputs. Afterwards `fingerprints` holds the jobs of this run
+    for the next one, and `produced` the parts this run made itself."""
+
+    def __init__(self, backends, default, plan, notify, progress, kept=None, node_state=None, refresh=None):
         self.backends = backends
         self.default = default
         self.plan = plan
         self.notify = notify
         self.progress = progress
+        self.kept = kept or {}
+        self.node_state = node_state
+        self.refresh = refresh or (lambda ref: ref)
         self.run_id = uuid.uuid4().hex[:12]
         self.running = []
+        self.parts = {}  # Gather -> {job index: part reference}
+        self.part_fingerprints = {}  # (Gather, job index) -> fingerprint of the job that made the part, None if not reusable
         self.fetching = {}  # (round index, Gather, rank) -> task moving that part to the round's backend
+        self.fingerprints = {}  # fingerprint -> {"parts", "place"} of every reusable job of this run
+        self.produced = []  # (place, reference) of the parts made in this run
+        self.first = 0  # index of the first round with a job; the rounds before it were reused
+        self.completed = False
         self.cancelled = False
         self.task = None
 
@@ -243,75 +267,113 @@ class DistributedRun:
             if gather in later.loads:
                 self.fetching[(later.index, gather, rank)] = asyncio.ensure_future(self.backend(later).prefetch(ref))
 
+    def store(self, i, rank, fingerprint, job_parts):
+        for g, ref in job_parts.items():
+            self.parts.setdefault(g, {})[rank] = ref
+            self.part_fingerprints[(g, rank)] = fingerprint
+            self.prefetch(i, g, rank, ref)
+
+    async def fingerprint(self, rnd, rank):
+        """What a job's result depends on, or None if it can't be reused."""
+        loads = {}
+        for g in rnd.loads:
+            jobs = sorted(self.parts.get(g, {}))
+            fingerprints = [self.part_fingerprints[(g, job)] for job in jobs]
+            if None in fingerprints:
+                return None
+            loads[g] = {"files": fingerprints, "jobs": jobs}
+        prompt = job_prompt(self.plan, rnd, rank, "", loads)  # without this run's id, so the next run's matches
+        state = await self.node_state(prompt)
+        identity = await self.backend(rnd).identity()
+        if has_nan(list(state.values())) or identity is None:
+            return None
+        text = json.dumps([self.place(rnd), identity, prompt, state], sort_keys=True, default=str)
+        return hashlib.sha256(text.encode()).hexdigest()
+
     async def start(self):
-        """Validate every round, then submit the first. Returns the first job; raises BackendError."""
+        """Validate every round, then submit the first round that has a job. Returns that job; raises BackendError."""
         for rnd in self.plan.rounds:
             prompt = job_prompt(self.plan, rnd, 0, self.run_id, {g: {"files": [], "jobs": []} for g in rnd.loads})
             ok, error, node_errors = await self.backend(rnd).validate(prompt, rnd.targets(0))
             if not ok:
                 raise BackendError(error, node_errors)
-        await self.submit(self.plan.rounds[0], {})
+        while True:
+            await self.submit(self.first)
+            if self.running:
+                break
+            self.first += 1  # every job of that round was reused
         self.task = asyncio.create_task(self.drive())
         return self.running[0][1]
 
-    async def submit(self, rnd, parts):
+    async def submit(self, i):
+        rnd = self.plan.rounds[i]
         backend = self.backend(rnd)
-        keys = [(rnd.index, g, rank) for g in rnd.loads for rank in sorted(parts.get(g, {}))]
+        keys = [(rnd.index, g, rank) for g in rnd.loads for rank in sorted(self.parts.get(g, {}))]
         pending = [self.fetching[k] for k in keys if not self.fetching[k].done()]
         if pending:
-            number = self.plan.rounds.index(rnd) + 1
-            self.progress(f"Round {number} of {len(self.plan.rounds)}: moving {len(pending)} part(s) to {self.place(rnd)}")
+            self.progress(f"Round {i + 1} of {len(self.plan.rounds)}: moving {len(pending)} part(s) to {self.place(rnd)}")
             started = time.monotonic()
             try:
                 await asyncio.gather(*pending)
             finally:
                 self.progress(None)
-            logging.info(f"Cloud Run: waited {time.monotonic() - started:.1f}s for {len(pending)} part(s) of round {number}")
+            logging.info(f"Cloud Run: waited {time.monotonic() - started:.1f}s for {len(pending)} part(s) of round {i + 1}")
         load_paths, inputs = {}, []
         for g in rnd.loads:
-            jobs = sorted(parts.get(g, {}))  # jobs without items stored nothing
+            jobs = sorted(self.parts.get(g, {}))  # jobs without items stored nothing
             files, extra = backend.load_args([self.fetching[(rnd.index, g, job)].result() for job in jobs])
             load_paths[g] = {"files": files, "jobs": jobs}
             inputs += extra
         self.running = []
+        reusable = self.node_state is not None and i + 1 < len(self.plan.rounds)
         for rank in range(rnd.jobs):
             targets = rnd.targets(rank)
             if not targets:
+                continue
+            fingerprint = await self.fingerprint(rnd, rank) if reusable else None
+            if fingerprint in self.kept:
+                kept = self.kept[fingerprint]
+                self.fingerprints[fingerprint] = kept
+                self.store(i, rank, fingerprint, {g: self.refresh(ref) for g, ref in kept["parts"].items()})
                 continue
             try:
                 job = await backend.submit(job_prompt(self.plan, rnd, rank, self.run_id, load_paths), targets, inputs)
             except BackendError:
                 await self.cancel()
                 raise
-            self.running.append((rank, job, backend))
+            self.running.append((rank, job, backend, fingerprint))
+        if reusable and not self.running:
+            logging.info(f"Cloud Run: round {i + 1} of {len(self.plan.rounds)} is unchanged since the last run, its results are reused")
 
     async def drive(self):
-        parts = {}
         try:
-            for i, rnd in enumerate(self.plan.rounds):
-                if i:
+            for i in range(self.first, len(self.plan.rounds)):
+                if i > self.first:
                     if self.cancelled:
                         return
                     try:
-                        await self.submit(rnd, parts)
+                        await self.submit(i)
                     except BackendError as e:
                         self.notify(f"Stopped before round {i + 1} of {len(self.plan.rounds)}: {e.error['message']}. {e.error.get('details', '')}")
                         return
-                waits = {asyncio.ensure_future(backend.wait(job)): rank for rank, job, backend in self.running}
+                waits = {asyncio.ensure_future(backend.wait(job)): (rank, fingerprint) for rank, job, backend, fingerprint in self.running}
                 while waits:
                     done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
                     for task in done:
-                        rank = waits.pop(task)
+                        rank, fingerprint = waits.pop(task)
                         succeeded, job_parts = task.result()
+                        self.produced += [(self.place(self.plan.rounds[i]), ref) for ref in job_parts.values()]
                         if not succeeded:
                             await self.cancel()
-                            await asyncio.gather(*waits)
+                            for _, other_parts in await asyncio.gather(*waits):
+                                self.produced += [(self.place(self.plan.rounds[i]), ref) for ref in other_parts.values()]
                             if i + 1 < len(self.plan.rounds) and not self.cancelled:
                                 self.notify(f"A job of round {i + 1} of {len(self.plan.rounds)} failed, so the remaining rounds didn't run.")
                             return
-                        for g, ref in job_parts.items():
-                            parts.setdefault(g, {})[rank] = ref
-                            self.prefetch(i, g, rank, ref)
+                        if fingerprint is not None:
+                            self.fingerprints[fingerprint] = {"parts": job_parts, "place": self.place(self.plan.rounds[i])}
+                        self.store(i, rank, fingerprint, job_parts)
+            self.completed = True
         except Exception:
             logging.exception("Cloud Run: distributed run failed")
             await self.cancel()
@@ -325,5 +387,5 @@ class DistributedRun:
 
     async def cancel(self, by_user=False):
         self.cancelled = self.cancelled or by_user
-        for _, job, backend in self.running:
+        for _, job, backend, _ in self.running:
             await backend.cancel(job)

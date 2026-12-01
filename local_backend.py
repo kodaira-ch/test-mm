@@ -1,19 +1,20 @@
 """Runs the jobs of a distributed run in the local queue, one after another. Parts stay in the temp folder; parts of
-cloud rounds are fetched there first."""
+cloud rounds are fetched there first, and those copies are removed after the run."""
 import asyncio
 import base64
 import os
-import shutil
 import time
 import uuid
 
 import aiohttp
 
+import comfyui_version
 import execution
 import folder_paths
 import nodes
 from server import valid_workflow_metadata, workflow_metadata_from_prompt
 from .distribute import BackendError
+from .release import LOADED_HEAD
 
 POLL_SECONDS = 0.25
 
@@ -34,6 +35,7 @@ class LocalBackend:
         metadata = valid_workflow_metadata(json_data) or workflow_metadata_from_prompt(self.extra_data)
         if metadata is not None:
             self.extra_data["workflow_metadata"] = metadata
+        self.fetched = []  # copies of cloud parts in the temp folder
 
     async def validate(self, prompt, targets):
         valid = await execution.validate_prompt(str(uuid.uuid4()), prompt, targets)
@@ -75,14 +77,15 @@ class LocalBackend:
         if any(item[1] == job.prompt_id for item in running):
             nodes.interrupt_processing()
 
+    async def identity(self):
+        return f"local ComfyUI {comfyui_version.__version__}, plugin {LOADED_HEAD}"
+
     async def prefetch(self, ref):
         """A part of a cloud round, from the bucket or inline, saved under the temp folder like a local one."""
         if "temp" in ref:
             return ref
-        temp = os.path.realpath(folder_paths.get_temp_directory())
-        path = os.path.realpath(os.path.join(temp, ref["path"]))
-        if os.path.commonpath((temp, path)) != temp:
-            raise ValueError(f"{ref['path']} is outside the temp folder")
+        path = temp_path(ref["path"])
+        self.fetched.append(path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         if "data" in ref:
             with open(path, "wb") as f:
@@ -99,4 +102,32 @@ class LocalBackend:
         return [f"{ref['temp']} [temp]" for ref in refs], []
 
     async def cleanup(self, run_id):
-        await asyncio.to_thread(shutil.rmtree, os.path.join(folder_paths.get_temp_directory(), "distributed", run_id), ignore_errors=True)
+        for path in self.fetched:
+            remove_part_file(path)
+        run = temp_path(f"distributed/{run_id}")
+        for folder, _, _ in sorted(os.walk(run), reverse=True):  # e.g. a Collect that failed before writing its part
+            if not os.listdir(folder):
+                os.rmdir(folder)
+
+
+def temp_path(name):
+    temp = os.path.realpath(folder_paths.get_temp_directory())
+    path = os.path.realpath(os.path.join(temp, name))
+    if os.path.commonpath((temp, path)) != temp:
+        raise ValueError(f"{name} is outside the temp folder")
+    return path
+
+
+def remove_part_file(path):
+    """Remove a part file and the folders under temp/distributed it leaves empty."""
+    if os.path.exists(path):
+        os.remove(path)
+    root, folder = temp_path("distributed"), os.path.dirname(path)
+    while folder != root and os.path.commonpath((root, folder)) == root and not os.listdir(folder):
+        os.rmdir(folder)
+        folder = os.path.dirname(folder)
+
+
+def discard_part(ref):
+    """Remove a part a local job made, once no run will reuse it."""
+    remove_part_file(temp_path(ref["temp"]))

@@ -1,11 +1,13 @@
+import asyncio
 import json
 import os
 import sys
+import types
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from distribute import GATHER, RANK, SPLIT, PlanError, job_prompt, plan_rounds  # noqa: E402
+from distribute import GATHER, RANK, SPLIT, DistributedRun, PlanError, job_prompt, plan_rounds  # noqa: E402
 
 OUTPUTS = {"Save", GATHER}
 
@@ -153,3 +155,73 @@ def test_a_loaded_gather_needs_nothing_before_it():
     prompt["5"]["inputs"]["stray"] = ["1", 0]  # e.g. an old connection to an input the node no longer has
     p = plan(prompt)
     assert set(job_prompt(p, p.rounds[2], 0, "run", {"8": {"files": [], "jobs": []}})) == {"8", "9"}
+
+
+class FakeBackend:
+    """Runs nothing: each submitted job succeeds and stores one part per Gather it targets."""
+
+    def __init__(self):
+        self.submitted = []
+
+    async def validate(self, prompt, targets):
+        return True, None, {}
+
+    async def submit(self, prompt, targets, inputs):
+        job = types.SimpleNamespace(prompt_id=f"job{len(self.submitted)}", number=len(self.submitted), prompt=prompt, targets=targets)
+        self.submitted.append(job)
+        return job
+
+    async def wait(self, job):
+        return True, {t: {"temp": f"{job.prompt_id}/{t}"} for t in job.targets if job.prompt[t]["class_type"] == GATHER}
+
+    async def cancel(self, job):
+        pass
+
+    async def prefetch(self, ref):
+        return ref
+
+    def load_args(self, refs):
+        return [ref["temp"] for ref in refs], []
+
+    async def identity(self):
+        return "fake image"
+
+    async def cleanup(self, run_id):
+        pass
+
+
+def run_with(prompt, kept, state=None):
+    backend = FakeBackend()
+
+    async def node_state(job_prompt):
+        return state or {}
+
+    run = DistributedRun({"local": backend}, "local", plan(prompt), lambda message: None, lambda message: None,
+                         kept=kept, node_state=node_state)
+
+    async def go():
+        await run.start()
+        await run.task
+    asyncio.run(go())
+    return run, len(backend.submitted)
+
+
+def test_unchanged_rounds_are_reused():
+    first, jobs = run_with(two_rounds(), {})
+    assert jobs == 7 and first.completed  # 3 + 3 + 1
+    again, jobs = run_with(two_rounds(), first.fingerprints)
+    assert jobs == 1  # only the last round, which always runs
+    later = two_rounds()
+    later["9"]["inputs"]["font_size"] = 20  # e.g. the XY plot's look
+    assert run_with(later, again.fingerprints)[1] == 1
+    middle = two_rounds()
+    middle["7"]["inputs"]["steps"] = 30  # the second round's work
+    assert run_with(middle, first.fingerprints)[1] == 3 + 1
+    start = two_rounds()
+    start["1"]["inputs"]["seed"] = 1  # before the first Distribute: everything depends on it
+    assert run_with(start, first.fingerprints)[1] == 7
+
+
+def test_nodes_that_always_change_are_never_reused():
+    first, _ = run_with(two_rounds(), {}, state={"1": float("nan")})
+    assert run_with(two_rounds(), first.fingerprints, state={"1": float("nan")})[1] == 7

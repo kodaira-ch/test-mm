@@ -1,18 +1,22 @@
 """Cloud Run: run prompts from the local GUI on a RunPod Serverless endpoint. The cloud worker itself lives in worker/."""
 import asyncio
+import copy
 import json
 import logging
 import os
 import sys
+import uuid
 
 from aiohttp import web
 
+import execution
 import nodes
+from comfy_execution.graph import DynamicPrompt
 from server import PromptServer
 from .cloud import CloudBackend, CloudRun, error_response
 from . import manage, manifest, release
 from .distribute import GATHER, SPLIT, BackendError, DistributedRun, PlanError, node_error, plan_rounds
-from .local_backend import LocalBackend
+from .local_backend import LocalBackend, discard_part
 from .worker import cloud_nodes
 from .manifest import PLUGIN_DIR, endpoint_names, load_manifest
 from .validate import listed_models, model_lists
@@ -87,6 +91,51 @@ if cloud is not None:
 
 
 runs = set()  # distributed runs in progress, so the Cloud cancel button also stops their next rounds
+# Workflow id -> the reusable jobs of its last finished distributed run: {fingerprint: {"parts", "place"}}. Only the
+# references live here; the parts stay in the temp folder or the bucket until a later run replaces them.
+last_runs = {}
+
+
+def workflow_id(json_data):
+    return (((json_data.get("extra_data") or {}).get("extra_pnginfo") or {}).get("workflow") or {}).get("id")
+
+
+async def node_state(prompt):
+    """The IS_CHANGED values of a prompt's nodes, as ComfyUI's cache sees them, e.g. the hash of a loaded image."""
+    is_changed = execution.IsChangedCache(str(uuid.uuid4()), DynamicPrompt(copy.deepcopy(prompt)), None)
+    return {node_id: await is_changed.get(node_id) for node_id in prompt}
+
+
+def refresh_part(ref):
+    """A kept bucket part gets a fresh download URL; the one from its run may have expired."""
+    return {**ref, "url": cloud.presign(ref["key"])} if "key" in ref else ref
+
+
+def part_id(ref):
+    return ref.get("temp") or ref.get("key") or id(ref)
+
+
+async def discard_parts(refs):
+    for ref in refs:
+        if "temp" in ref:
+            discard_part(ref)
+    keys = [ref["key"] for ref in refs if "key" in ref]
+    if keys and cloud is not None and cloud.s3 is not None:
+        await asyncio.to_thread(cloud.delete_keys, keys)
+
+
+async def keep_or_discard(run, workflow):
+    """After a run: a finished one replaces its workflow's last run, so only its parts are kept (local ones in the temp
+    folder, bucket ones; inline parts can't be kept). A failed one removes the parts it made, so the last finished run's
+    stay usable for the next attempt."""
+    stale = [ref for _, ref in run.produced]
+    if run.completed and workflow:
+        keep = {fp: entry for fp, entry in run.fingerprints.items() if all("temp" in ref or "key" in ref for ref in entry["parts"].values())}
+        kept = {part_id(ref) for entry in keep.values() for ref in entry["parts"].values()}
+        previous = [ref for entry in last_runs.get(workflow, {}).values() for ref in entry["parts"].values()]
+        last_runs[workflow] = keep
+        stale = [ref for ref in previous + stale if part_id(ref) not in kept]
+    await discard_parts(stale)
 
 
 @server.routes.post("/cloud/distribute")
@@ -120,14 +169,17 @@ async def post_distribute(request):
                                                     "details": "", "extra_info": {}}, "node_errors": choosing}, status=400)
             backends[place] = CloudBackend(cloud, {**json_data, "cloud_endpoint": place})
         client_id = json_data.get("client_id")
+        workflow = workflow_id(json_data)
         run = DistributedRun(backends, default, plan, lambda message: server.send_sync("cloud_run_distributed", {"message": message}, client_id),
-                             lambda message: server.send_sync("cloud_run_transfer", {"message": message}, client_id))
+                             lambda message: server.send_sync("cloud_run_transfer", {"message": message}, client_id),
+                             kept=last_runs.get(workflow, {}), node_state=node_state if workflow else None, refresh=refresh_part)
         job = await run.start()
     except PlanError as e:
         return web.json_response({"error": {"type": "prompt_outputs_failed_validation", "message": "The distributed workflow can't be split",
                                             "details": "", "extra_info": {}}, "node_errors": e.node_errors}, status=400)
     except BackendError as e:
         return web.json_response({"error": e.error, "node_errors": e.node_errors}, status=e.status)
+    run.task.add_done_callback(lambda _: asyncio.ensure_future(keep_or_discard(run, workflow)))
     if any(isinstance(b, CloudBackend) for b in backends.values()):
         runs.add(run)
         run.task.add_done_callback(lambda _: runs.discard(run))
@@ -176,6 +228,7 @@ async def clear_bucket(request):
         return error_response(400, "No bucket configured", f"Set the BUCKET_* lines in {ENV_FILE}")
     if cloud.jobs:
         return error_response(409, "Cloud jobs are running", "Their inputs and outputs are still needed. Clear the bucket when they are done.")
+    last_runs.clear()  # their bucket parts are gone
     return web.json_response({"deleted": await asyncio.to_thread(cloud.clear_bucket)})
 
 

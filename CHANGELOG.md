@@ -12,6 +12,7 @@ What changed in each version, newest first. The Cloud tab shows the sections of 
 - Split, Gather and Job Index no longer have internal fields, so no stray connection points either. The plugin passes what each job needs separately. Gathers saved before may still show one unconnected point, which is ignored; replacing the node removes it.
 - Distribute shares items out interleaved by default (job 0 gets items 0, N, 2N, …), which balances the work when it grows along the list, e.g. step counts in an XY grid. `assign: contiguous` keeps the blocks, better when items load different models or LoRAs. Collect restores the original order either way.
 - Distribute and Collect take up to four values (`values_a` … `values_d`); lists distributed together must have the same length. More Distribute and Collect nodes per round still work for more lists.
+- Running a workflow again skips the jobs whose result can't have changed since its last run and reuses their results, e.g. after changing only the XY plot. Only the last run per workflow is kept (temp folder locally, bucket in the cloud).
 - Needs one deploy of every endpoint that already has the distributed nodes.
 
 ## 0.4.0 (2026-11-30)
