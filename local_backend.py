@@ -79,7 +79,7 @@ class LocalBackend:
     async def identity(self):
         return f"local ComfyUI {comfyui_version.__version__}, plugin {LOADED_HEAD}"
 
-    async def prefetch(self, ref):
+    async def prefetch(self, ref, progress):
         """A part of a cloud round, from the bucket or inline, saved under the temp folder like a local one."""
         if "temp" in ref:
             return ref
@@ -92,9 +92,12 @@ class LocalBackend:
         try:
             async with aiohttp.ClientSession() as session, session.get(ref["url"]) as r:
                 r.raise_for_status()
+                done = 0
                 with open(path, "wb") as f:
                     async for chunk in r.content.iter_chunked(1 << 20):
                         f.write(chunk)
+                        done += len(chunk)
+                        progress(done, r.content_length or done)
         except BaseException:  # also cancelled when the run stops: no half part is left behind
             remove_part_file(path)
             raise

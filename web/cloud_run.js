@@ -88,7 +88,7 @@ const runButton = el("button", { type: "button", title: "Run in the cloud (Alt+E
   el("i", { className: "pi pi-cloud-upload", style: "font-size: 14px" }), label);
 const menuButton = el("button", { type: "button", title: "Cloud endpoint", onclick: () => toggleMenu() });
 const group = el("div", {}, runButton, menuButton);
-const cancelButton = el("button", { type: "button", title: "Cancel running cloud jobs", onclick: () => api.fetchApi("/cloud/cancel", { method: "POST" }) },
+const cancelButton = el("button", { type: "button", title: "Cancel running cloud jobs and distributed runs", onclick: () => api.fetchApi("/cloud/cancel", { method: "POST" }) },
   el("i", { className: "icon-[lucide--x] size-4" }));
 
 let batchInput = null;
@@ -190,11 +190,18 @@ api.addEventListener("status", updateRunning);
 // A distributed run that stopped after its first round has no request left to answer with the error.
 api.addEventListener("cloud_run_distributed", (e) =>
   app.extensionManager.toast.add({ severity: "error", summary: "Distributed run", detail: e.detail.message, life: 10000 }));
-// Between rounds, while the previous round's parts move to where the next one runs.
+// Between rounds, while the previous round's parts move to where the next one runs. The same id updates the toast.
 let transferToast = null;
+const cancelRuns = { label: "Cancel", onClick: () => api.fetchApi("/cloud/cancel", { method: "POST" }) };
 api.addEventListener("cloud_run_transfer", (e) => {
+  const { message } = e.detail;
+  if (message) {
+    transferToast = app.extensionManager.toast.loading("Distributed run", { id: transferToast ?? undefined, description: message, action: cancelRuns });
+    return;
+  }
   if (transferToast !== null) app.extensionManager.toast.dismiss(transferToast);
-  transferToast = e.detail.message ? app.extensionManager.toast.loading("Distributed run", { description: e.detail.message }) : null;
+  transferToast = null;
+  updateRunning();
 });
 
 // Endpoints that are deployed but missing here, e.g. in a fresh clone, come back from their cloud/<name> branches.

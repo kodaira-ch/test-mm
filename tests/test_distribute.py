@@ -7,7 +7,7 @@ import types
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from distribute import GATHER, RANK, SPLIT, DistributedRun, PlanError, job_prompt, plan_rounds  # noqa: E402
+from distribute import GATHER, RANK, SPLIT, DistributedRun, PlanError, TransferCancelled, job_prompt, plan_rounds  # noqa: E402
 
 OUTPUTS = {"Save", GATHER}
 
@@ -177,7 +177,7 @@ class FakeBackend:
     async def cancel(self, job):
         pass
 
-    async def prefetch(self, ref):
+    async def prefetch(self, ref, progress):
         return ref
 
     def load_args(self, refs):
@@ -197,7 +197,7 @@ class BucketBackend(FakeBackend):
         super().__init__()
         self.uploaded = []
 
-    async def prefetch(self, ref):
+    async def prefetch(self, ref, progress):
         if "temp" not in ref:
             return ref
         self.uploaded.append(ref["temp"])
@@ -258,3 +258,30 @@ def test_moved_parts_are_kept_with_them():
     assert again.fingerprints.keys() == first.fingerprints.keys()
     assert {c["key"] for entry in again.fingerprints.values() for copies in entry["copies"].values() for c in copies.values()} == \
            {f"inputs/job{i}/8" for i in (3, 4, 5)}
+
+
+class StuckUpload(BucketBackend):
+    """Uploads get halfway through 100 MB and wait there."""
+
+    async def prefetch(self, ref, progress):
+        progress(50_000_000, 100_000_000)
+        self.progress = progress
+        await asyncio.Event().wait()
+
+
+def test_moving_parts_shows_progress_and_can_be_cancelled():
+    prompt = two_rounds()
+    prompt["8"]["inputs"]["run_on"] = "remote"
+    remote, messages = StuckUpload(), []
+    run = DistributedRun({"local": FakeBackend(), "remote": remote}, "local", plan(prompt), lambda message: None, messages.append)
+
+    async def go():
+        await run.start()
+        while "Round 3 of 3: moving 3 part(s) to remote · 150 MB of 300 MB" not in messages:
+            await asyncio.sleep(0.01)
+        await run.cancel(by_user=True)
+        await run.task
+    asyncio.run(go())
+    assert remote.submitted == [] and messages[-1] is None and not run.completed  # the last round never started
+    with pytest.raises(TransferCancelled):  # e.g. the next chunk of an upload running in a thread
+        remote.progress(60_000_000, 100_000_000)

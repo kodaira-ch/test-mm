@@ -33,6 +33,10 @@ class BackendError(Exception):
         self.status = status
 
 
+class TransferCancelled(Exception):
+    """Raised by a move's progress callback once the move is cancelled, to stop a transfer running in a thread."""
+
+
 def node_error(class_type, message, details):
     return {"errors": [{"type": "distributed_workflow", "message": message, "details": details, "extra_info": {}}],
             "dependent_outputs": [], "class_type": class_type}
@@ -215,13 +219,18 @@ def has_nan(value):
     return isinstance(value, (list, tuple)) and any(map(has_nan, value))
 
 
+def amount(size):
+    return f"{size / 1e9:.1f} GB" if size >= 1e9 else f"{size / 1e6:.0f} MB"
+
+
 class DistributedRun:
     """Drives the rounds of one plan, each through the backend of its place ("local" or an endpoint name):
       validate(prompt, targets) -> (ok, error, node_errors)
       submit(prompt, targets, inputs) -> job with .prompt_id and .number; raises BackendError
       wait(job) -> (succeeded, {gather node id: part reference})
       cancel(job)
-      prefetch(part reference from any backend) -> its own reference; async, moves the part to this backend
+      prefetch(part reference from any backend, progress) -> its own reference; async, moves the part to this backend
+        and reports progress(bytes moved, bytes in all), from any thread; progress raises TransferCancelled once cancelled
       load_args(own part references) -> (paths Gather loads, extra job inputs)
       identity() -> what the results of this place depend on besides the prompt, e.g. the image version; async
       cleanup(run_id): removes what the run left behind besides parts and their copies, which the caller keeps or discards
@@ -250,6 +259,7 @@ class DistributedRun:
         self.part_fingerprints = {}  # (Gather, job index) -> fingerprint of the job that made the part, None if not reusable
         self.fetching = {}  # (place, Gather, rank) -> task moving that part there
         self.copies = {}  # (Gather, rank) -> {place: reference} of the part's copies that can be kept
+        self.moves = {}  # (place, Gather, rank) -> (bytes moved, bytes in all) of a move under way
         self.fingerprints = {}  # fingerprint -> {"parts", "place", "copies"} of every reusable job of this run
         self.produced = []  # (place, reference) of the parts and copies made in this run
         self.first = 0  # index of the first round with a job; the rounds before it were reused
@@ -268,12 +278,18 @@ class DistributedRun:
         for later in self.plan.rounds[after + 1:]:
             key = (self.place(later), gather, rank)
             if gather in later.loads and key not in self.fetching:
-                self.fetching[key] = asyncio.ensure_future(self.move(key[0], ref, self.copies[(gather, rank)]))
+                self.fetching[key] = asyncio.ensure_future(self.move(key, ref, self.copies[(gather, rank)]))
 
-    async def move(self, place, ref, copies):
+    async def move(self, key, ref, copies):
+        place = key[0]
         if place in copies:  # moved there by the run it was kept from
             return copies[place]
-        moved = await self.backends[place].prefetch(ref)
+
+        def progress(done, total):
+            if self.fetching[key].cancelled():
+                raise TransferCancelled
+            self.moves[key] = (done, total)
+        moved = await self.backends[place].prefetch(ref, progress)
         if moved is not ref and ("temp" in moved or "key" in moved):  # inline copies travel with each job
             copies[place] = moved
             self.produced.append((place, moved))
@@ -325,14 +341,19 @@ class DistributedRun:
         rnd = self.plan.rounds[i]
         backend = self.backend(rnd)
         keys = [(self.place(rnd), g, rank) for g in rnd.loads for rank in sorted(self.parts.get(g, {}))]
-        pending = [self.fetching[k] for k in keys if not self.fetching[k].done()]
+        pending = [k for k in keys if not self.fetching[k].done()]
         if pending:
-            self.progress(f"Round {i + 1} of {len(self.plan.rounds)}: moving {len(pending)} part(s) to {self.place(rnd)}")
             started = time.monotonic()
             try:
-                await asyncio.gather(*pending)
+                while not all(self.fetching[k].done() for k in pending):
+                    moves = [self.moves[k] for k in pending if k in self.moves]
+                    size = f" · {amount(sum(m[0] for m in moves))} of {amount(sum(m[1] for m in moves))}" if moves else ""
+                    self.progress(f"Round {i + 1} of {len(self.plan.rounds)}: moving {len(pending)} part(s) to {self.place(rnd)}{size}")
+                    await asyncio.wait([self.fetching[k] for k in pending], timeout=1)
             finally:
                 self.progress(None)
+            if self.cancelled:
+                return
             logging.info(f"Cloud Run: waited {time.monotonic() - started:.1f}s for {len(pending)} part(s) of round {i + 1}")
         load_paths, inputs = {}, []
         for g in rnd.loads:
@@ -371,6 +392,8 @@ class DistributedRun:
                     except BackendError as e:
                         self.notify(f"Stopped before round {i + 1} of {len(self.plan.rounds)}: {e.error['message']}. {e.error.get('details', '')}")
                         return
+                    if self.cancelled:  # while its parts were moving
+                        return
                 waits = {asyncio.ensure_future(backend.wait(job)): (rank, fingerprint) for rank, job, backend, fingerprint in self.running}
                 while waits:
                     done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
@@ -400,5 +423,7 @@ class DistributedRun:
 
     async def cancel(self, by_user=False):
         self.cancelled = self.cancelled or by_user
+        for task in self.fetching.values():
+            task.cancel()
         for _, job, backend, _ in self.running:
             await backend.cancel(job)

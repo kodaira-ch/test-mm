@@ -101,7 +101,7 @@ The frontend's batch setting lives in a store that extensions can't read, so the
 
 The frontend's Run widget (`[data-testid=actionbar-panel]`) has no extension slot, so `cloud_run.js` inserts its own elements after the widget's interrupt button. They then move and dock with the widget.
 - A MutationObserver re-inserts them when Vue re-renders the row, and copies the Run group's current class names, so the look follows the frontend's theme and state. It only writes values that changed, so it can't trigger itself.
-- The ✕ calls `POST /cloud/cancel` and is enabled while `GET /cloud/jobs` (refreshed on every `status` event) lists running jobs.
+- The ✕ calls `POST /cloud/cancel` and is enabled while `GET /cloud/jobs` (refreshed on every `status` event, and when a distributed run with a cloud round ends) lists running jobs or such runs.
 - The frontend's own ✕ also counts cloud jobs as cancellable. If clicked, the cancel hooks cancel the cloud job on RunPod.
 
 The selected endpoint is kept in `localStorage` (`CloudRun.endpoint`) and sent as `cloud_endpoint`.
@@ -194,7 +194,7 @@ Backends:
 - **Local** (`local_backend.py`): queues like core `/prompt` and reads results from the history. Parts stay in the temp folder and are loaded as `… [temp]`.
 - **Cloud** (`CloudBackend` in `cloud.py`): submits through the same `submit_job` as `/cloud/prompt`. `replay` keeps a Gather's `distributed_parts` files out of the output folder and passes them to the next round as job `inputs` (bucket URL or base64). The worker deletes its part files once sent; the client deletes them from the bucket after the run.
 
-Part references are `{"temp": path}` from the local backend and `{"path", "url" | "data"}` from a cloud one. As soon as a job finishes, `prefetch` moves each of its parts to the backend of every later round that reads it, in parallel with the round's other jobs: the local backend downloads cloud parts into its temp folder, the cloud backend uploads local parts to the bucket under `inputs/distributed/…` (or inlines them). Cloud parts go to another endpoint unchanged. If parts are still moving when a round could start, a `cloud_run_transfer` event shows a loading toast until they're there, and the log says how long it waited.
+Part references are `{"temp": path}` from the local backend and `{"path", "url" | "data"}` from a cloud one. As soon as a job finishes, `prefetch` moves each of its parts to the backend of every later round that reads it, in parallel with the round's other jobs: the local backend downloads cloud parts into its temp folder, the cloud backend uploads local parts to the bucket under `inputs/distributed/…` (or inlines them). Cloud parts go to another endpoint unchanged. If parts are still moving when a round could start, `cloud_run_transfer` events show a loading toast until they're there, updated in place every second with the bytes moved so far, and the log says how long it waited. Backends report bytes through `prefetch`'s `progress(done, total)`; boto3 calls it from its upload threads. `DistributedRun.cancel` cancels the moves, and `progress` then raises `TransferCancelled`, which makes boto3 abort the multipart upload at its next chunk. The toast's Cancel calls `POST /cloud/cancel`.
 
 A cloud job counts as finished when the worker's final event arrives, not when RunPod marks it COMPLETED, which comes a few seconds later.
 

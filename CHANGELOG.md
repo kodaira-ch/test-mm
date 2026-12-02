@@ -14,6 +14,7 @@ What changed in each version, newest first. The Cloud tab shows the sections of 
 - Distribute and Collect take up to four values (`values_a` … `values_d`); lists distributed together must have the same length. More Distribute and Collect nodes per round still work for more lists.
 - Running a workflow again skips the jobs whose result can't have changed since its last run and reuses their results, e.g. after changing only the XY plot. Only the last run per workflow is kept (temp folder locally, bucket in the cloud), together with the copies moved to the next round's place, so a rerun doesn't download or upload them again.
 - Distribute's `max_jobs` is now labelled `num_jobs`: it's the number of jobs, as the list length is often only known while the workflow runs. Jobs without items still do nothing.
+- Moving parts between rounds shows its progress in the toast, e.g. "moving 1 part(s) to h3video · 1.1 GB of 1.5 GB", and can be cancelled there or with the cloud ✕.
 - Needs one deploy of every endpoint that already has the distributed nodes.
 
 ## 0.4.0 (2026-11-30)

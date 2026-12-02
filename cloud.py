@@ -368,14 +368,21 @@ class CloudRun:
             usage[prefix.rstrip("/")] = {"bytes": sum(o["Size"] for o in objects), "objects": len(objects)}
         return usage
 
-    def part_input(self, name):
-        """A Gather part of a local round as a job input: uploaded to the bucket (with its key), or inline."""
+    def part_input(self, name, progress):
+        """A Gather part of a local round as a job input: uploaded to the bucket (with its key), or inline.
+        progress(bytes uploaded, size) is called from the upload's threads; an exception from it stops the upload."""
         path = contained_path(os.path.realpath(folder_paths.get_temp_directory()), name)
         if self.s3 is None:
             with open(path, "rb") as f:
                 return {"path": name, "data": base64.b64encode(f.read()).decode()}
         key = f"inputs/{name}"
-        self.s3.upload_file(path, self.bucket, key)
+        size, done = os.path.getsize(path), 0
+
+        def uploaded(n):
+            nonlocal done
+            done += n
+            progress(done, size)
+        self.s3.upload_file(path, self.bucket, key, Callback=uploaded)
         return {"path": name, "url": self.presign(key), "key": key}
 
     def presign(self, key):
@@ -445,11 +452,11 @@ class CloudBackend:
         if job.prompt_id in self.cloud.jobs:
             await self.cloud.cancel(job.prompt_id)
 
-    async def prefetch(self, ref):
+    async def prefetch(self, ref, progress):
         """Parts of local rounds are uploaded to the bucket, or inlined; cloud parts work on any endpoint as they are."""
         if "temp" not in ref:
             return ref
-        return await asyncio.to_thread(self.cloud.part_input, ref["temp"])
+        return await asyncio.to_thread(self.cloud.part_input, ref["temp"], progress)
 
     def load_args(self, refs):
         """Parts become job inputs, which the worker puts into its input folder."""

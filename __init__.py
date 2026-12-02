@@ -185,8 +185,12 @@ async def post_distribute(request):
         return web.json_response({"error": e.error, "node_errors": e.node_errors}, status=e.status)
     run.task.add_done_callback(lambda _: asyncio.ensure_future(keep_or_discard(run, workflow)))
     if any(isinstance(b, CloudBackend) for b in backends.values()):
+        def ended(_):
+            runs.discard(run)
+            server.send_sync("cloud_run_transfer", {"message": None}, client_id)  # e.g. cancelled while parts moved: no status event follows
+
         runs.add(run)
-        run.task.add_done_callback(lambda _: runs.discard(run))
+        run.task.add_done_callback(ended)
     return web.json_response({"prompt_id": job.prompt_id, "number": job.number, "node_errors": {}})
 
 
@@ -216,7 +220,8 @@ async def restart(request):
 
 @server.routes.get("/cloud/jobs")
 async def cloud_jobs(request):
-    return web.json_response({"configured": cloud is not None, "running": list(cloud.jobs) if cloud else []})
+    # Distributed runs count too, so their parts can be stopped while they move between rounds.
+    return web.json_response({"configured": cloud is not None, "running": list(cloud.jobs) + [run.run_id for run in runs] if cloud else []})
 
 
 @server.routes.get("/cloud/bucket")
