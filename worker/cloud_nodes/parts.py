@@ -1,13 +1,16 @@
 """Slicing values for one job of a distributed run, and the part files Collect passes between jobs.
 
 A part file is a safetensors file: every tensor under its own key, and the structure of the values as JSON in its
-metadata. Loading one never unpickles anything.
+metadata. A video is stored as its encoded file, in a uint8 tensor. Loading one never unpickles anything.
 """
+import io
 import json
 
 import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
+
+from comfy_api.latest import Input, InputImpl
 
 
 def job_positions(count, job_index, num_jobs, assign):
@@ -107,6 +110,12 @@ def _encode(value, tensors, storages):
         key = str(len(tensors))
         tensors[key] = tensor
         return {"tensor": key}
+    if isinstance(value, Input.Video):  # a loaded file is remuxed without encoding again, frames (e.g. from CreateVideo) are encoded like SaveVideo does
+        buffer = io.BytesIO()
+        value.save_to(buffer)
+        key = str(len(tensors))
+        tensors[key] = torch.frombuffer(bytearray(buffer.getvalue()), dtype=torch.uint8)
+        return {"video": key}
     if value is None or isinstance(value, (bool, int, float, str)):
         return {"value": value}
     if isinstance(value, (list, tuple)):
@@ -114,7 +123,7 @@ def _encode(value, tensors, storages):
     if isinstance(value, dict) and all(isinstance(k, str) for k in value):
         return {"dict": {k: _encode(v, tensors, storages) for k, v in value.items()}}
     raise TypeError(f"Collect can't pass a {type(value).__name__} between jobs: "
-                    "only images, masks, latents, audio, text and numbers")
+                    "only images, masks, latents, audio, videos, text and numbers")
 
 
 def _decode(node, tensors):
@@ -122,6 +131,8 @@ def _decode(node, tensors):
         return tensors[node["tensor"]]
     if "value" in node:
         return node["value"]
+    if "video" in node:
+        return InputImpl.VideoFromFile(io.BytesIO(tensors[node["video"]].numpy().tobytes()))
     if "list" in node:
         return [_decode(v, tensors) for v in node["list"]]
     return {k: _decode(v, tensors) for k, v in node["dict"].items()}

@@ -15,6 +15,7 @@ What changed in each version, newest first. The Cloud tab shows the sections of 
 - Running a workflow again skips the jobs whose result can't have changed since its last run and reuses their results, e.g. after changing only the XY plot. Only the last run per workflow is kept (temp folder locally, bucket in the cloud), together with the copies moved to the next round's place, so a rerun doesn't download or upload them again.
 - Distribute's `max_jobs` is now labelled `num_jobs`: it's the number of jobs, as the list length is often only known while the workflow runs. Jobs without items still do nothing.
 - Moving parts between rounds shows its progress in the toast, e.g. "moving 1 part(s) to h3video · 1.1 GB of 1.5 GB", and can be cancelled there or with the cloud ✕.
+- Collect also passes videos, as a video file instead of raw frames: a loaded video is passed on unchanged, one from CreateVideo is encoded like SaveVideo does. 312 frames at 864×480 are a few MB instead of 1.5 GB.
 - Needs one deploy of every endpoint that already has the distributed nodes.
 
 ## 0.4.0 (2026-11-30)

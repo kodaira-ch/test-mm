@@ -198,7 +198,7 @@ Part references are `{"temp": path}` from the local backend and `{"path", "url" 
 
 A cloud job counts as finished when the worker's final event arrives, not when RunPod marks it COMPLETED, which comes a few seconds later.
 
-Part files (`.dpart`) are safetensors: tensors under keys, the structure as JSON metadata, so loading never unpickles. Gather only opens `.dpart` files inside the temp or input folder.
+Part files (`.dpart`) are safetensors: tensors under keys, the structure as JSON metadata, so loading never unpickles. A VIDEO is stored as its file bytes in a uint8 tensor (`save_to` a BytesIO: a VideoFromFile is remuxed, components are encoded) and comes back as a VideoFromFile. Gather only opens `.dpart` files inside the temp or input folder.
 
 ## Release notes
 

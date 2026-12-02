@@ -5,7 +5,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("safetensors")
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "worker", "cloud_nodes"))
+PLUGIN = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(PLUGIN, "worker", "cloud_nodes"))
+sys.path.insert(0, os.path.dirname(os.path.dirname(PLUGIN)))  # ComfyUI, for comfy_api
 from parts import batch_size, job_positions, join_batches, join_lists, load_part, save_part, slice_batch  # noqa: E402
 
 
@@ -75,3 +77,17 @@ def test_empty_part(tmp_path):
 def test_unsupported_values_are_refused(tmp_path):
     with pytest.raises(TypeError, match="can't pass a object"):
         save_part(str(tmp_path / "0.dpart"), [object()])
+
+
+def test_videos_travel_as_files(tmp_path):
+    from fractions import Fraction
+    from comfy_api.latest import InputImpl, Types
+    frames = torch.linspace(0, 1, 64)[None, None, :, None].expand(10, 32, 64, 3).contiguous()
+    video = InputImpl.VideoFromComponents(Types.VideoComponents(images=frames, frame_rate=Fraction(24)))
+    save_part(tmp_path / "a.dpart", {"values": [video]})
+    back = load_part(tmp_path / "a.dpart")["values"][0]
+    components = back.get_components()
+    assert components.images.shape == frames.shape and components.frame_rate == 24
+    assert (components.images - frames).abs().mean() < 0.02  # encoded like SaveVideo: close, not exact
+    save_part(tmp_path / "b.dpart", {"values": [back]})  # a loaded file is remuxed, not encoded again
+    assert torch.equal(load_part(tmp_path / "b.dpart")["values"][0].get_components().images, components.images)
