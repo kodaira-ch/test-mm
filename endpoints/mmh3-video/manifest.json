@@ -1,14 +1,15 @@
 {
-  "endpoint_id": "",
+  "endpoint_id": "iv0ueetko4mckx",
   "comfyui": {"url": "https://github.com/Comfy-Org/ComfyUI", "commit": "e99239bf30d448c613b640a05e352dfe41d3834f"},
   "custom_nodes": [],
   "pip": [],
   "models": [
     {"name": "minimax_h3_video_vae_int8_convrot.safetensors", "directory": "vae", "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors"},
     {"name": "minimax_h3_audio_vae_fp32.safetensors", "directory": "vae", "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors"},
-    {"name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "directory": "diffusion_models", "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors"},
     {"name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "directory": "text_encoders", "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
-    {"name": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", "directory": "loras", "url": "https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"}
+    {"name": "10Eros_Max_h3_8stepTURBO_beta7_int8HQ.safetensors", "directory": "diffusion_models", "url": "https://huggingface.co/TenStrip/10Eros-Max/resolve/main/10Eros_Max_h3_8stepTURBO_beta7_int8HQ.safetensors"},
+    {"name": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", "directory": "loras", "url": "https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"},
+    {"name": "cum_facial_000005400.safetensors", "directory": "loras", "url": "https://civitai.red/api/download/models/3290361?fileId=3174815"}
   ],
   "comfy_args": ""
 }

@@ -11,9 +11,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl ffmpeg
 WORKDIR /comfyui/models
 RUN curl -fsSL --retry 5 --create-dirs -o vae/minimax_h3_video_vae_int8_convrot.safetensors https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors
 RUN curl -fsSL --retry 5 --create-dirs -o vae/minimax_h3_audio_vae_fp32.safetensors https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors
-RUN curl -fsSL --retry 5 --create-dirs -o diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors
 RUN curl -fsSL --retry 5 --create-dirs -o text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+RUN curl -fsSL --retry 5 --create-dirs -o diffusion_models/10Eros_Max_h3_8stepTURBO_beta7_int8HQ.safetensors https://huggingface.co/TenStrip/10Eros-Max/resolve/main/10Eros_Max_h3_8stepTURBO_beta7_int8HQ.safetensors
 RUN curl -fsSL --retry 5 --create-dirs -o loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors
+RUN curl -fsSL --retry 5 --create-dirs -o loras/cum_facial_000005400.safetensors 'https://civitai.red/api/download/models/3290361?fileId=3174815'
 
 WORKDIR /comfyui
 RUN pip install torch torchvision torchaudio --extra-index-url https://download.pytorch.org/whl/cu130
