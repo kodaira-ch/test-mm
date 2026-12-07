@@ -15,6 +15,7 @@ RUN curl -fsSL --retry 5 --create-dirs -o text_encoders/qwen3vl_32b_minimax_h3_n
 RUN curl -fsSL --retry 5 --create-dirs -o diffusion_models/10Eros_Max_h3_8stepTURBO_beta7_int8HQ.safetensors https://huggingface.co/TenStrip/10Eros-Max/resolve/main/10Eros_Max_h3_8stepTURBO_beta7_int8HQ.safetensors
 RUN curl -fsSL --retry 5 --create-dirs -o loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors
 RUN curl -fsSL --retry 5 --create-dirs -o loras/HMNSFW-Extreme-Realism.safetensors https://huggingface.co/Hearmeman/minimax-h3-loras/resolve/main/HMNSFW-Extreme-Realism.safetensors
+RUN curl -fsSL --retry 5 --create-dirs -o loras/cum_facial_000005400.safetensors https://huggingface.co/rdvl89/minimax-cumshot/resolve/main/cum_facial_000005400.safetensors
 
 WORKDIR /comfyui
 RUN pip install torch torchvision torchaudio --extra-index-url https://download.pytorch.org/whl/cu130
