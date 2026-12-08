@@ -16,6 +16,9 @@ RUN curl -fsSL --retry 5 --create-dirs -o diffusion_models/10Eros_Max_h3_8stepTU
 RUN curl -fsSL --retry 5 --create-dirs -o loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors
 RUN curl -fsSL --retry 5 --create-dirs -o loras/HMNSFW-Extreme-Realism.safetensors https://huggingface.co/Hearmeman/minimax-h3-loras/resolve/main/HMNSFW-Extreme-Realism.safetensors
 RUN curl -fsSL --retry 5 --create-dirs -o loras/cum_facial_000005400.safetensors https://huggingface.co/rdvl89/minimax-cumshot/resolve/main/cum_facial_000005400.safetensors
+RUN curl -fsSL --retry 5 --create-dirs -o loras/MysticXXX_MMH3-V5.safetensors https://huggingface.co/Serenak/chilloutmix/resolve/main/MysticXXX_MMH3-V5.safetensors
+RUN curl -fsSL --retry 5 --create-dirs -o loras/MMH3_AllInOne-000004.comfy.safetensors https://huggingface.co/Sentinel7/h3/resolve/7f8da84187cb0dfac123ad6dfcf54c4be6592798/2023407/3374369/MMH3_AllInOne-000004.comfy.safetensors
+RUN curl -fsSL --retry 5 --create-dirs -o loras/Tit_Fuck_101_h3_.safetensors https://huggingface.co/Sentinel7/h3/resolve/main/3034804/3448229/Tit_Fuck_101_h3_.safetensors
 
 WORKDIR /comfyui
 RUN pip install torch torchvision torchaudio --extra-index-url https://download.pytorch.org/whl/cu130

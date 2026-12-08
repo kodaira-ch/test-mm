@@ -10,7 +10,10 @@
     {"name": "10Eros_Max_h3_8stepTURBO_beta7_int8HQ.safetensors", "directory": "diffusion_models", "url": "https://huggingface.co/TenStrip/10Eros-Max/resolve/main/10Eros_Max_h3_8stepTURBO_beta7_int8HQ.safetensors"},
     {"name": "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors", "directory": "loras", "url": "https://huggingface.co/lightx2v/Minimax-h3-Turbo/resolve/main/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"},
     {"name": "HMNSFW-Extreme-Realism.safetensors", "directory": "loras", "url": "https://huggingface.co/Hearmeman/minimax-h3-loras/resolve/main/HMNSFW-Extreme-Realism.safetensors"},
-    {"name": "cum_facial_000005400.safetensors", "directory": "loras", "url": "https://huggingface.co/rdvl89/minimax-cumshot/resolve/main/cum_facial_000005400.safetensors"}
+    {"name": "cum_facial_000005400.safetensors", "directory": "loras", "url": "https://huggingface.co/rdvl89/minimax-cumshot/resolve/main/cum_facial_000005400.safetensors"},
+    {"name": "MysticXXX_MMH3-V5.safetensors", "directory": "loras", "url": "https://huggingface.co/Serenak/chilloutmix/resolve/main/MysticXXX_MMH3-V5.safetensors"},
+    {"name": "MMH3_AllInOne-000004.comfy.safetensors", "directory": "loras", "url": "https://huggingface.co/Sentinel7/h3/resolve/7f8da84187cb0dfac123ad6dfcf54c4be6592798/2023407/3374369/MMH3_AllInOne-000004.comfy.safetensors"},
+    {"name": "Tit_Fuck_101_h3_.safetensors", "directory": "loras", "url": "https://huggingface.co/Sentinel7/h3/resolve/main/3034804/3448229/Tit_Fuck_101_h3_.safetensors"}
   ],
   "comfy_args": ""
 }
