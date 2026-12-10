@@ -272,8 +272,8 @@ function endpointSection() {
   if (renaming) return renameSection();
   const choice = select(cloud.endpoints.map((e) => e.name), cloud.selected);
   choice.onchange = async () => { cloud.select(choice.value); await Promise.all([checkWorkflow(), loadReleaseStatus()]); };
-  const manage = cloud.selected ? [row(button("Rename…", () => { renaming = true; render(); }, "textonly"), button("Delete…", deleteEndpoint, "textonly"))] : [];
-  return section("Endpoint", row(choice, button("New…", () => { creating = true; render(); })), ...manage);
+  const rename = cloud.selected ? [button("Rename…", () => { renaming = true; render(); })] : [];
+  return section("Endpoint", row(choice, ...rename, button("New…", () => { creating = true; render(); })));
 }
 
 // The branch is what the RunPod endpoint builds, so it's renamed too, and RunPod has to be told the new one.
@@ -495,6 +495,7 @@ function render() {
   if (manifest && !creating) {
     content.push(runpodSection(cloud.selected, manifest), workflowSection(), modelsSection(manifest), nodePacksSection(manifest), setupSection(manifest),
       optionsSection(manifest), bucketSection(), releaseSection());
+    if (!renaming) content.push(el("div", { style: "padding: 12px" }, button(`Delete ${cloud.selected}…`, deleteEndpoint, "destructive")));
   }
   root.replaceChildren(el("div", { style: "display: flex; flex-direction: column; height: 100%; overflow-y: auto" }, ...content));
 }
