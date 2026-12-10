@@ -30,7 +30,7 @@ git push -u origin main
 pip install -r requirements.txt
 ```
 
-To get plugin updates later, press **Update plugin** in the Cloud tab when it shows one. Above the button, **What's new** lists what the update brings (from [CHANGELOG.md](CHANGELOG.md)); after the update, the new versions' notes are shown once at the top of the Cloud tab. It pulls from `upstream`, pushes to your repository and restarts ComfyUI, but doesn't deploy: most updates only change the GUI and the local side. If an update changes what runs in the cloud, the Cloud tab says so for each endpoint, and you deploy as usual. By hand: `git pull upstream main`, then `git push`; the Cloud tab then offers **Restart ComfyUI**. A restart waits until no prompts are running or queued. A public fork works too: clone your fork instead and skip the remote commands.
+To get plugin updates later, press **Update plugin** at the end of the Cloud tab when it shows one. Above the button, **What's new** lists what the update brings (from [CHANGELOG.md](CHANGELOG.md)); after the update, the new versions' notes are shown once at the end of the Cloud tab. It pulls from `upstream`, pushes to your repository and restarts ComfyUI, but doesn't deploy: most updates only change the GUI and the local side. If an update changes what runs in the cloud, the Cloud tab says so for each endpoint, and you deploy as usual. By hand: `git pull upstream main`, then `git push`; the Cloud tab then offers **Restart ComfyUI**. A restart waits until no prompts are running or queued. A public fork works too: clone your fork instead and skip the remote commands.
 
 ### 2. Credentials
 
@@ -94,7 +94,7 @@ Open the **Cloud** tab in the sidebar, or **Manage endpoints…** in the Cloud b
 - set the RunPod endpoint ID;
 - create new endpoints, e.g. one for Flux and one for MiniMax H3, each with its own models and GPU. For a new endpoint, deploy it, then create a RunPod endpoint for its branch, as in setup step 4.
 
-Changes are saved to the endpoint's folder in this repo, `endpoints/<name>/`. To update an endpoint's image, select it and press **Deploy & release** at the bottom of the tab:
+Changes are saved to the endpoint's folder in this repo, `endpoints/<name>/`. To update an endpoint's image, select it and press **Deploy & release** in the Cloud image section:
 1. It commits the endpoint's Dockerfile and manifest, together with the worker code of your current branch, to the branch `cloud/<name>`, and pushes that branch.
 2. It creates the endpoint's next GitHub release, e.g. `flux-v0.1.3`, which makes RunPod rebuild.
 

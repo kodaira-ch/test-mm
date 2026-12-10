@@ -473,6 +473,14 @@ function releaseSection() {
     restore.disabled = releasing;
     children.push(restore);
   }
+  return section("Cloud image", ...children);
+}
+
+// Plugin-wide: last in the tab, with the release notes, so news isn't buried between the endpoint settings.
+function pluginSection() {
+  const s = releaseStatus;
+  if (!s || s.error || !(s.restart_needed || s.upstream_update)) return null;
+  const children = [];
   if (s.restart_needed) {
     children.push(el("div", { style: MUTED, textContent: "The plugin code changed. Restart ComfyUI to apply it." }), button("Restart ComfyUI", restartComfy));
   }
@@ -486,21 +494,22 @@ function releaseSection() {
     }
     children.push(update);
   }
-  return section("Cloud image", ...children);
+  return section("Cloud Run plugin", ...children);
 }
 
 function render() {
   if (!root) return;
   const manifest = cloud.manifest;
-  const content = [];
-  if (cloud.unseen.length) {
-    content.push(section(`What's new in Cloud Run ${cloud.plugin.version}`, notesView({ sections: cloud.unseen }), button("Got it", () => cloud.markSeen())));
-  }
-  content.push(endpointSection());
+  const content = [endpointSection()];
   if (manifest && !creating) {
     content.push(runpodSection(cloud.selected, manifest), workflowSection(), modelsSection(manifest), nodePacksSection(manifest), setupSection(manifest),
       optionsSection(manifest), bucketSection(), releaseSection());
-    if (!renaming) content.push(el("div", { style: "padding: 12px" }, button(`Delete ${cloud.selected}…`, deleteEndpoint, "destructive")));
+    if (!renaming) content.push(el("div", { style: "padding: 12px; border-bottom: 1px solid var(--border-color)" }, button(`Delete ${cloud.selected}…`, deleteEndpoint, "destructive")));
+  }
+  const plugin = pluginSection();
+  if (plugin) content.push(plugin);
+  if (cloud.unseen.length) {
+    content.push(section(`What's new in Cloud Run ${cloud.plugin.version}`, notesView({ sections: cloud.unseen }), button("Got it", () => cloud.markSeen())));
   }
   root.replaceChildren(el("div", { style: "display: flex; flex-direction: column; height: 100%; overflow-y: auto" }, ...content));
 }
