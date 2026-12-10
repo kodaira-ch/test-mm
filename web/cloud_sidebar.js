@@ -294,8 +294,14 @@ function renameSection() {
     renaming = false;
     await cloud.refresh();
     cloud.select(result.name);
-    const left = result.releases_left.length ? ` Without the GitHub CLI, its GitHub releases keep their old names (${result.releases_left.join(", ")}).` : "";
-    toast(`Renamed ${old} to ${result.name}. In RunPod, set this endpoint's GitHub branch to ${result.branch}: until then, Deploy & release can't rebuild it.${left}`, "info", 20000);
+    toast(`Renamed ${old} to ${result.name}. In RunPod, set this endpoint's GitHub branch to ${result.branch}: until then, Deploy & release can't rebuild it.`, "info", 20000);
+    if (result.release) {
+      app.extensionManager.toast.info(`Publish ${result.release} again?`, {
+        description: `Without the GitHub CLI, GitHub removed ${result.name}'s releases along with their old tags. The tags are kept under the new name. `
+          + `Publishing the latest release again lists it on GitHub; RunPod then builds it once more.`,
+        action: { label: "Open release page", onClick: () => window.open(result.release_url, "_blank") },
+      });
+    }
     await Promise.all([checkWorkflow(), loadReleaseStatus()]);
   });
   return section(`Rename ${old}`, name,
@@ -319,8 +325,7 @@ async function deleteEndpoint() {
     return toast(e.message, "error");
   }
   await cloud.refresh();
-  const left = result.releases_left.length ? ` Without the GitHub CLI, its GitHub releases are still there (${result.releases_left.join(", ")}): delete them on the repository's releases page.` : "";
-  toast(`Deleted ${name}.${left}`, "info", left ? 20000 : 4000);
+  toast(`Deleted ${name}.`);
   await Promise.all([checkWorkflow(), loadReleaseStatus()]);
 }
 

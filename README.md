@@ -104,6 +104,7 @@ Your `main` branch is never changed. `endpoints/` is ignored there, so your setu
 
 In a fresh clone, e.g. on another computer, the endpoints come back by themselves: when the GUI loads, every `cloud/<name>` branch on `origin` without a local endpoint is restored, with the manifest as of its last deploy. **Rename…** and **Delete…** under the endpoint menu also rename or delete its branch `cloud/<name>` and its release tags on GitHub, and with the [GitHub CLI](https://cli.github.com) its releases too. They refuse while the endpoint runs jobs.
 - After a rename, set the endpoint's GitHub branch to `cloud/<new name>` in RunPod. Until then, Deploy & release can't rebuild it; the deployed image keeps working.
+- Without the GitHub CLI, GitHub removes the endpoint's releases along with their old tags; the tags and version numbers carry on under the new name. The Cloud tab offers to publish the latest release again, which makes RunPod build it once more.
 - Delete leaves the RunPod endpoint alone; delete it in RunPod if you no longer need it.
 - Workflows that name the endpoint in `run_on` or `continue_on` aren't changed: those nodes are marked until you pick the new name.
 

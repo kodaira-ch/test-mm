@@ -343,15 +343,15 @@ async def forget_local_refs(name):
 
 async def rename_endpoint(old, new):
     """Move cloud/<old> and the <old>-vX.Y.Z tags to the new name on origin, and with gh the GitHub releases too. The
-    new refs are pushed first and the old ones deleted last, each in one atomic push. Returns the releases left with
-    the old name (without gh). RunPod keeps building cloud/<old> until its branch is changed there."""
+    new refs are pushed first and the old ones deleted last, each in one atomic push. Returns whether tags moved without
+    gh, which drops their GitHub releases. RunPod keeps building cloud/<old> until its branch is changed there."""
     taken = await origin_refs(new)
     if taken:
         raise GitError(f"origin already has {', '.join(sorted(taken))}")
     refs = await origin_refs(old)
     await forget_local_refs(old)
     if not refs:  # never deployed
-        return []
+        return False
     url, push_url = await run("git", "remote", "get-url", "origin"), await run("git", "remote", "get-url", "--push", "origin")
     moved = {ref: ref.replace(f"refs/heads/{deploy_branch(old)}", f"refs/heads/{deploy_branch(new)}", 1) if ref.startswith("refs/heads/")
              else f"refs/tags/{new}" + ref.removeprefix(f"refs/tags/{old}") for ref in refs}
@@ -362,30 +362,25 @@ async def rename_endpoint(old, new):
     finally:
         for ref in held.values():
             await run("git", "update-ref", "-d", ref)
-    repo, left = await gh_repo(), []
+    repo = await gh_repo()
     if repo:
         for tag in await releases(repo, old):
             await run("gh", "release", "edit", tag, "--repo", repo, "--tag", f"{new}{tag.removeprefix(old)}", "--title", f"{new}{tag.removeprefix(old)}")
-    else:
-        left = sorted(ref.removeprefix("refs/tags/") for ref in refs if ref.startswith("refs/tags/"))
     await run("git", "push", "-q", "--atomic", push_url, *(f":{ref}" for ref in refs))
-    return left
+    return not repo and any(ref.startswith("refs/tags/") for ref in refs)
 
 
 async def delete_endpoint(name):
     """Delete the endpoint's GitHub releases (with gh), then its branch and tags on origin, then the fetched refs here.
-    Returns the releases left on GitHub (without gh)."""
-    repo, left = await gh_repo(), []
+    Without gh, GitHub drops the releases along with their tags."""
+    repo = await gh_repo()
     if repo:
         for tag in await releases(repo, name):
             await run("gh", "release", "delete", tag, "--repo", repo, "--yes", "--cleanup-tag")
     refs = await origin_refs(name)
-    if not repo:
-        left = sorted(ref.removeprefix("refs/tags/") for ref in refs if ref.startswith("refs/tags/"))
     if refs:
         await run("git", "push", "-q", "--atomic", await run("git", "remote", "get-url", "--push", "origin"), *(f":{ref}" for ref in refs))
     await forget_local_refs(name)
-    return left
 
 
 async def update():
@@ -443,11 +438,14 @@ def add_routes(routes, manifests, busy):
             return web.json_response({"error": "A release is already in progress"}, status=409)
         async with lock:
             try:
-                left = await rename_endpoint(old, new)
+                # Without gh, GitHub drops the releases with their old tags. The newest tag is there under the new name, so
+                # publishing its release again is the deploy's last step on its own: GitHub's new-release page for that tag.
+                tag, commit = await latest_release(new) if await rename_endpoint(old, new) else (None, None)
+                url = tag and release_page_url(await run("git", "remote", "get-url", "origin"), tag, commit)
             except (GitError, asyncio.TimeoutError) as e:
                 return web.json_response({"error": str(e)}, status=500)
             os.rename(manifests.endpoint_dir(old), manifests.endpoint_dir(new))
-        return web.json_response({"name": new, "branch": deploy_branch(new), "releases_left": left})
+        return web.json_response({"name": new, "branch": deploy_branch(new), "release": tag, "release_url": url})
 
     @routes.post("/cloud/endpoints/delete")
     async def post_delete(request):
@@ -459,11 +457,11 @@ def add_routes(routes, manifests, busy):
             return web.json_response({"error": "A release is already in progress"}, status=409)
         async with lock:
             try:
-                left = await delete_endpoint(name)
+                await delete_endpoint(name)
             except (GitError, asyncio.TimeoutError) as e:
                 return web.json_response({"error": str(e)}, status=500)
             shutil.rmtree(manifests.endpoint_dir(name))
-        return web.json_response({"releases_left": left})
+        return web.json_response({})
 
     @routes.post("/cloud/endpoints/restore")
     async def post_restore(request):
