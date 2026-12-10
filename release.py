@@ -342,45 +342,54 @@ async def forget_local_refs(name):
 
 
 async def rename_endpoint(old, new):
-    """Move cloud/<old> and the <old>-vX.Y.Z tags to the new name on origin, and with gh the GitHub releases too. The
-    new refs are pushed first and the old ones deleted last, each in one atomic push. Returns whether tags moved without
-    gh, which drops their GitHub releases. RunPod keeps building cloud/<old> until its branch is changed there."""
-    taken = await origin_refs(new)
-    if taken:
-        raise GitError(f"origin already has {', '.join(sorted(taken))}")
+    """Rename cloud/<old> and the <old>-vX.Y.Z tags on origin; new refs are pushed first and old ones deleted last, each
+    in one atomic push. With gh the GitHub releases move to the new tags. Without gh the old tags stay: GitHub would turn
+    their releases into hidden drafts. Tags under the new name may already exist if they point where the copies would,
+    e.g. when renaming back. Returns the tags created under the new name. RunPod keeps building cloud/<old> until its
+    branch is changed there."""
     refs = await origin_refs(old)
-    await forget_local_refs(old)
-    if not refs:  # never deployed
-        return False
-    url, push_url = await run("git", "remote", "get-url", "origin"), await run("git", "remote", "get-url", "--push", "origin")
     moved = {ref: ref.replace(f"refs/heads/{deploy_branch(old)}", f"refs/heads/{deploy_branch(new)}", 1) if ref.startswith("refs/heads/")
              else f"refs/tags/{new}" + ref.removeprefix(f"refs/tags/{old}") for ref in refs}
-    held = {ref: f"refs/cloud-run-move/{ref.removeprefix('refs/')}" for ref in refs}  # pushing needs the objects here
-    await run("git", "fetch", "-q", "--no-write-fetch-head", url, *(f"+{ref}:{held[ref]}" for ref in refs))
-    try:
-        await run("git", "push", "-q", "--atomic", push_url, *(f"{held[ref]}:{moved[ref]}" for ref in refs))
-    finally:
-        for ref in held.values():
-            await run("git", "update-ref", "-d", ref)
+    existing = await origin_refs(new)
+    sources = {target: ref for ref, target in moved.items()}
+    taken = [ref for ref, sha in existing.items() if ref not in sources or refs[sources[ref]] != sha]
+    if taken:
+        raise GitError(f"origin already has {', '.join(sorted(taken))}")
+    await forget_local_refs(old)
+    copy = [ref for ref in refs if moved[ref] not in existing]
+    url, push_url = await run("git", "remote", "get-url", "origin"), await run("git", "remote", "get-url", "--push", "origin")
+    if copy:
+        held = {ref: f"refs/cloud-run-move/{ref.removeprefix('refs/')}" for ref in copy}  # pushing needs the objects here
+        await run("git", "fetch", "-q", "--no-write-fetch-head", url, *(f"+{ref}:{held[ref]}" for ref in copy))
+        try:
+            await run("git", "push", "-q", "--atomic", push_url, *(f"{held[ref]}:{moved[ref]}" for ref in copy))
+        finally:
+            for ref in held.values():
+                await run("git", "update-ref", "-d", ref)
     repo = await gh_repo()
     if repo:
         for tag in await releases(repo, old):
             await run("gh", "release", "edit", tag, "--repo", repo, "--tag", f"{new}{tag.removeprefix(old)}", "--title", f"{new}{tag.removeprefix(old)}")
-    await run("git", "push", "-q", "--atomic", push_url, *(f":{ref}" for ref in refs))
-    return not repo and any(ref.startswith("refs/tags/") for ref in refs)
+    drop = [ref for ref in refs if repo or ref.startswith("refs/heads/")]
+    if drop:
+        await run("git", "push", "-q", "--atomic", push_url, *(f":{ref}" for ref in drop))
+    return [moved[ref].removeprefix("refs/tags/") for ref in copy if ref.startswith("refs/tags/")]
 
 
 async def delete_endpoint(name):
-    """Delete the endpoint's GitHub releases (with gh), then its branch and tags on origin, then the fetched refs here.
-    Without gh, GitHub drops the releases along with their tags."""
+    """Delete the endpoint's branch on origin and the fetched refs here; with gh also its GitHub releases and tags.
+    Without gh the tags stay, and with them the releases: GitHub would turn them into hidden drafts. Returns whether
+    release tags were kept."""
     repo = await gh_repo()
     if repo:
         for tag in await releases(repo, name):
             await run("gh", "release", "delete", tag, "--repo", repo, "--yes", "--cleanup-tag")
     refs = await origin_refs(name)
-    if refs:
-        await run("git", "push", "-q", "--atomic", await run("git", "remote", "get-url", "--push", "origin"), *(f":{ref}" for ref in refs))
+    drop = [ref for ref in refs if repo or ref.startswith("refs/heads/")]
+    if drop:
+        await run("git", "push", "-q", "--atomic", await run("git", "remote", "get-url", "--push", "origin"), *(f":{ref}" for ref in drop))
     await forget_local_refs(name)
+    return len(drop) < len(refs)
 
 
 async def update():
@@ -438,14 +447,15 @@ def add_routes(routes, manifests, busy):
             return web.json_response({"error": "A release is already in progress"}, status=409)
         async with lock:
             try:
-                # Without gh, GitHub drops the releases with their old tags. The newest tag is there under the new name, so
-                # publishing its release again is the deploy's last step on its own: GitHub's new-release page for that tag.
-                tag, commit = await latest_release(new) if await rename_endpoint(old, new) else (None, None)
-                url = tag and release_page_url(await run("git", "remote", "get-url", "origin"), tag, commit)
+                # Without gh the releases stay with the old tags. If the newest tag under the new name is a new copy, publishing
+                # its release is the deploy's last step on its own: GitHub's new-release page for that tag.
+                created = await rename_endpoint(old, new)
+                tag, commit = await latest_release(new)
+                url = tag in created and release_page_url(await run("git", "remote", "get-url", "origin"), tag, commit) or None
             except (GitError, asyncio.TimeoutError) as e:
                 return web.json_response({"error": str(e)}, status=500)
             os.rename(manifests.endpoint_dir(old), manifests.endpoint_dir(new))
-        return web.json_response({"name": new, "branch": deploy_branch(new), "release": tag, "release_url": url})
+        return web.json_response({"name": new, "branch": deploy_branch(new), "release": url and tag, "release_url": url})
 
     @routes.post("/cloud/endpoints/delete")
     async def post_delete(request):
@@ -457,11 +467,11 @@ def add_routes(routes, manifests, busy):
             return web.json_response({"error": "A release is already in progress"}, status=409)
         async with lock:
             try:
-                await delete_endpoint(name)
+                kept = await delete_endpoint(name)
             except (GitError, asyncio.TimeoutError) as e:
                 return web.json_response({"error": str(e)}, status=500)
             shutil.rmtree(manifests.endpoint_dir(name))
-        return web.json_response({})
+        return web.json_response({"releases_kept": kept})
 
     @routes.post("/cloud/endpoints/restore")
     async def post_restore(request):

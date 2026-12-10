@@ -4,7 +4,7 @@ What changed in each version, newest first. The Cloud tab shows the sections of 
 
 ## 0.6.0 (2026-12-10)
 
-- Endpoints can be renamed and deleted in the Cloud tab. Both also rename or delete the endpoint's branch and release tags on GitHub, and with the GitHub CLI its releases. After a rename, set the new branch `cloud/<name>` in the RunPod endpoint's settings.
+- Endpoints can be renamed and deleted in the Cloud tab. Both also rename or delete the endpoint's branch on GitHub, and with the GitHub CLI its releases and their tags. Without it, the releases stay as they are and the tags are copied to the new name. After a rename, set the new branch `cloud/<name>` in the RunPod endpoint's settings.
 - Releases made with the GitHub CLI always go to your `origin` repository, even when an `upstream` remote exists.
 
 ## 0.5.0 (2026-11-30)

@@ -73,13 +73,14 @@ def plugin(tmp_path, monkeypatch):
     return origin
 
 
-def test_rename_moves_branch_and_tags(plugin):
+def test_rename_moves_the_branch_and_copies_tags(plugin):
     before = remote_refs(plugin)
-    unchecked = asyncio.run(release.rename_endpoint("a", "b"))
+    created = asyncio.run(release.rename_endpoint("a", "b"))
     after = remote_refs(plugin)
-    assert unchecked  # no gh here: GitHub would drop the releases of the moved tags
+    assert created == ["b-v0.1.0", "b-v0.1.1"]
     assert after["refs/heads/cloud/b"] == before["refs/heads/cloud/a"] and after["refs/tags/b-v0.1.1"] == before["refs/tags/a-v0.1.1"]
-    assert not any(ref.startswith(("refs/heads/cloud/a", "refs/tags/a-")) for ref in after if "ab" not in ref)
+    assert "refs/heads/cloud/a" not in after
+    assert after["refs/tags/a-v0.1.1"] == before["refs/tags/a-v0.1.1"]  # no gh here: the old tags keep their releases
     assert {ref: sha for ref, sha in after.items() if "ab" in ref} == {ref: sha for ref, sha in before.items() if "ab" in ref}
 
     restored = {}
@@ -91,11 +92,13 @@ def test_rename_moves_branch_and_tags(plugin):
 
     with pytest.raises(release.GitError, match="already has"):
         asyncio.run(release.rename_endpoint("b", "ab"))
+    assert asyncio.run(release.rename_endpoint("b", "a")) == []  # back again: a's tags are still there, where the copies would go
+    assert remote_refs(plugin)["refs/heads/cloud/a"] == before["refs/heads/cloud/a"]
 
 
-def test_delete_removes_branch_and_tags(plugin):
+def test_delete_removes_the_branch(plugin):
     before = remote_refs(plugin)
-    asyncio.run(release.delete_endpoint("a"))
+    assert asyncio.run(release.delete_endpoint("a")) is True  # no gh here: tags kept, with their releases
     after = remote_refs(plugin)
-    assert set(after) == {ref for ref in before if ref != "refs/heads/cloud/a" and not ref.startswith("refs/tags/a-v")}  # ab stays
-    asyncio.run(release.delete_endpoint("never-deployed"))  # nothing on origin: nothing to push
+    assert set(after) == set(before) - {"refs/heads/cloud/a"}
+    assert asyncio.run(release.delete_endpoint("never-deployed")) is False

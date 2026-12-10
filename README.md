@@ -102,9 +102,9 @@ To undo changes to an endpoint since its latest release, press **Discard changes
 
 Your `main` branch is never changed. `endpoints/` is ignored there, so your setup stays out of the plugin code. Uncommitted code changes aren't included.
 
-In a fresh clone, e.g. on another computer, the endpoints come back by themselves: when the GUI loads, every `cloud/<name>` branch on `origin` without a local endpoint is restored, with the manifest as of its last deploy. **Rename…** and **Delete…** under the endpoint menu also rename or delete its branch `cloud/<name>` and its release tags on GitHub, and with the [GitHub CLI](https://cli.github.com) its releases too. They refuse while the endpoint runs jobs.
+In a fresh clone, e.g. on another computer, the endpoints come back by themselves: when the GUI loads, every `cloud/<name>` branch on `origin` without a local endpoint is restored, with the manifest as of its last deploy. **Rename…** next to the endpoint menu and **Delete** at the end of the Cloud image section also rename or delete its branch `cloud/<name>` on GitHub. With the [GitHub CLI](https://cli.github.com), its releases and their tags are renamed or deleted too. They refuse while the endpoint runs jobs.
 - After a rename, set the endpoint's GitHub branch to `cloud/<new name>` in RunPod. Until then, Deploy & release can't rebuild it; the deployed image keeps working.
-- Without the GitHub CLI, GitHub removes the endpoint's releases along with their old tags; the tags and version numbers carry on under the new name. The Cloud tab offers to publish the latest release again, which makes RunPod build it once more.
+- Without the GitHub CLI, the releases and their tags stay under the old name, because GitHub hides a release as a draft once its tag is gone. The tags are copied to the new name, so the version numbers carry on, and the Cloud tab offers to publish the latest one again under the new name. That makes RunPod build it once more. Delete keeps the releases and tags; remove them on GitHub if you don't need them.
 - Delete leaves the RunPod endpoint alone; delete it in RunPod if you no longer need it.
 - Workflows that name the endpoint in `run_on` or `continue_on` aren't changed: those nodes are marked until you pick the new name.
 

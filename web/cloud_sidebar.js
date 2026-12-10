@@ -297,15 +297,15 @@ function renameSection() {
     toast(`Renamed ${old} to ${result.name}. In RunPod, set this endpoint's GitHub branch to ${result.branch}: until then, Deploy & release can't rebuild it.`, "info", 20000);
     if (result.release) {
       app.extensionManager.toast.info(`Publish ${result.release} again?`, {
-        description: `Without the GitHub CLI, GitHub removed ${result.name}'s releases along with their old tags. The tags are kept under the new name. `
-          + `Publishing the latest release again lists it on GitHub; RunPod then builds it once more.`,
+        description: `Without the GitHub CLI, ${old}'s releases stay under their old names, and the tags were copied to ${result.name}. `
+          + `Publishing ${result.release} lists the current version under the new name; RunPod then builds it once more.`,
         action: { label: "Open release page", onClick: () => window.open(result.release_url, "_blank") },
       });
     }
     await Promise.all([checkWorkflow(), loadReleaseStatus()]);
   });
   return section(`Rename ${old}`, name,
-    el("div", { style: MUTED, innerHTML: `Also renames its branch <code>cloud/${old}</code> and its release tags on GitHub${releaseStatus?.gh ? ", and its releases" : ""}. `
+    el("div", { style: MUTED, innerHTML: `Also renames its branch <code>cloud/${old}</code> on GitHub, ${releaseStatus?.gh ? "and its releases with their tags" : "and copies its release tags to the new name (without the GitHub CLI, the releases stay under the old name)"}. `
       + "Afterwards, set the new branch in the RunPod endpoint's settings. Workflows that name it in run_on or continue_on need the new name." }),
     row(go, button("Cancel", () => { renaming = false; render(); }, "textonly")));
 }
@@ -314,7 +314,7 @@ async function deleteEndpoint() {
   const name = cloud.selected;
   const ok = await app.extensionManager.dialog.confirm({
     title: `Delete ${name}`,
-    message: `This deletes ${name}'s settings here, its branch cloud/${name} and its release tags on GitHub${releaseStatus?.gh ? ", and its GitHub releases" : ""}. `
+    message: `This deletes ${name}'s settings here and its branch cloud/${name} on GitHub${releaseStatus?.gh ? ", and its GitHub releases with their tags" : " (without the GitHub CLI, its releases and their tags stay)"}. `
       + "It can't be undone. The RunPod endpoint itself stays: delete it in RunPod if you no longer need it.",
   });
   if (!ok) return;
@@ -325,7 +325,7 @@ async function deleteEndpoint() {
     return toast(e.message, "error");
   }
   await cloud.refresh();
-  toast(`Deleted ${name}.`);
+  toast(`Deleted ${name}.${result.releases_kept ? " Without the GitHub CLI, its releases and their tags stay on GitHub: delete them there if you don't need them." : ""}`, "info", result.releases_kept ? 12000 : 4000);
   await Promise.all([checkWorkflow(), loadReleaseStatus()]);
 }
 
