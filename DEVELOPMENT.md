@@ -138,7 +138,7 @@ Endpoints are user configuration, so they never go into `main`: `endpoints/` is 
 2. Pushes it to origin's push URL as `refs/heads/cloud/<name>`. The local branch and HEAD don't move.
 
 Neither step uses `refs/remotes/origin/`: a stale `origin/cloud`, e.g. from an old branch named `cloud`, would block creating `origin/cloud/<name>`.
-3. Runs `gh release create <tag> --target <commit>`, or without `gh` returns GitHub's prefilled new-release URL, which the sidebar opens.
+3. Runs `gh release create <tag> --target <commit>`, or without `gh` returns GitHub's prefilled new-release URL, which the sidebar opens. Every `gh` call gets `--repo` with origin's owner/name: on its own, `gh` may pick the `upstream` remote.
 
 Git runs with `GIT_TERMINAL_PROMPT=0`, so missing credentials fail instead of hanging.
 
@@ -146,10 +146,15 @@ The status also reports `upstream_update`: an `upstream` remote exists and its t
 
 `restart_needed` is set when HEAD differs from the commit the running process loaded (`release.LOADED_HEAD`). `POST /cloud/restart` refuses while `prompt_queue.get_tasks_remaining()` is non-zero (cloud jobs count, they sit in `currently_running`), otherwise replaces the process with `os.execv` half a second after answering, as ComfyUI-Manager does. The sidebar then polls `/system_stats` and reloads the page. **Update plugin** pulls, pushes and restarts in one go.
 
-`POST /cloud/endpoints/restore`, called by the frontend on every page load, lists origin's `cloud/*` branches with `ls-remote` and recreates each missing endpoint from `endpoints/<name>/manifest.json` on its branch (fetched into `refs/cloud-run/<name>`, saved with `save_manifest`). Branches without that file are skipped silently.
+`POST /cloud/endpoints/restore`, called by the frontend on every page load, lists origin's `cloud/*` branches with `ls-remote` and recreates each missing endpoint from the manifest on its branch (fetched into `refs/cloud-run/<name>`, saved with `save_manifest`). Each deploy commit carries exactly one `endpoints/*/manifest.json`; `branch_manifest` reads that one, because commits and tags from before a rename have it under the old name. Branches without one are skipped silently.
 
-`POST /cloud/release/restore?endpoint=<name>` fetches the latest release tag into `refs/cloud-run-release/<name>` and saves its `endpoints/<name>/manifest.json`, keeping the local `endpoint_id` and `comfy_args`: they aren't part of the image and only reach the branch with a deploy.
+`POST /cloud/release/restore?endpoint=<name>` fetches the latest release tag into `refs/cloud-run-release/<name>` and saves its manifest, keeping the local `endpoint_id` and `comfy_args`: they aren't part of the image and only reach the branch with a deploy.
 The sidebar offers it when the status's `manifest_changed` is set: the local manifest differs from the release's, ignoring those two fields. It isn't derived from `image_changed`, because a plugin update can change the generated Dockerfile of an unchanged manifest. A release of the deployed branch tip reuses `refs/cloud-run/<name>`, so the check costs no extra fetch in the usual case.
+
+`POST /cloud/endpoints/rename?endpoint=<old>` with `{"name": <new>}` and `POST /cloud/endpoints/delete?endpoint=<name>` take the release lock and refuse while a cloud job or distributed run uses the endpoint (`busy`, passed in by `__init__.py`). They work on origin first and change the local folder only once that succeeded:
+- rename refuses if origin already has `cloud/<new>` or `<new>-v*` tags. It fetches `cloud/<old>` and the `<old>-vX.Y.Z` tags into `refs/cloud-run-move/`, pushes them under the new names in one `--atomic` push, renames the GitHub releases with `gh release edit --tag --title`, then deletes the old refs in a second atomic push. RunPod keeps building `cloud/<old>` until the endpoint's branch is changed there, which the sidebar asks for. Without `gh`, the releases keep their old names;
+- delete runs `gh release delete --cleanup-tag` for each `<name>-vX.Y.Z` release, then deletes whatever is left of the branch and tags in one atomic push. Without `gh`, the releases stay on GitHub and the sidebar lists them. The RunPod endpoint is never touched;
+- both drop `refs/cloud-run/<name>` and `refs/cloud-run-release/<name>`. Workflows naming the endpoint in `run_on` are left alone and fail with "Unknown cloud endpoint" until changed.
 
 Open question: RunPod's docs don't say whether a release builds each endpoint's configured branch, or the commit the release points to. If it's the latter, a release for one endpoint would make the other endpoints build that endpoint's Dockerfile. Check this once with two endpoints on RunPod.
 

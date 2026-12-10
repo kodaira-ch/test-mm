@@ -102,7 +102,10 @@ To undo changes to an endpoint since its latest release, press **Discard changes
 
 Your `main` branch is never changed. `endpoints/` is ignored there, so your setup stays out of the plugin code. Uncommitted code changes aren't included.
 
-In a fresh clone, e.g. on another computer, the endpoints come back by themselves: when the GUI loads, every `cloud/<name>` branch on `origin` without a local endpoint is restored, with the manifest as of its last deploy. To delete an endpoint for good, delete its folder and its branch.
+In a fresh clone, e.g. on another computer, the endpoints come back by themselves: when the GUI loads, every `cloud/<name>` branch on `origin` without a local endpoint is restored, with the manifest as of its last deploy. **Rename…** and **Delete…** under the endpoint menu also rename or delete its branch `cloud/<name>` and its release tags on GitHub, and with the [GitHub CLI](https://cli.github.com) its releases too. They refuse while the endpoint runs jobs.
+- After a rename, set the endpoint's GitHub branch to `cloud/<new name>` in RunPod. Until then, Deploy & release can't rebuild it; the deployed image keeps working.
+- Delete leaves the RunPod endpoint alone; delete it in RunPod if you no longer need it.
+- Workflows that name the endpoint in `run_on` or `continue_on` aren't changed: those nodes are marked until you pick the new name.
 
 With the [GitHub CLI](https://cli.github.com) installed and logged in (`gh auth login`), the release is created directly. Without it, GitHub's release page opens with everything filled in, and you click **Publish release**.
 

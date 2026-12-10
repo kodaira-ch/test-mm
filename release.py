@@ -64,12 +64,24 @@ def next_tag(name, tag):
     return f"{name}-v{major}.{minor}.{patch + 1}"
 
 
+def github_repo(remote):
+    """owner/name of a GitHub remote URL, or None."""
+    m = GITHUB_REMOTE.fullmatch(remote)
+    return m and m.group(1)
+
+
 def release_page_url(remote, tag, commit):
     """GitHub's new-release page with tag and target prefilled, or None if origin isn't on GitHub."""
-    m = GITHUB_REMOTE.fullmatch(remote)
-    if m is None:
+    repo = github_repo(remote)
+    if repo is None:
         return None
-    return f"https://github.com/{m.group(1)}/releases/new?" + urllib.parse.urlencode({"tag": tag, "target": commit, "title": tag})
+    return f"https://github.com/{repo}/releases/new?" + urllib.parse.urlencode({"tag": tag, "target": commit, "title": tag})
+
+
+async def gh_repo():
+    """origin's owner/name if the GitHub CLI can work on it, else None. gh is always told the repo: on its own it may
+    pick the upstream remote."""
+    return github_repo(await run("git", "remote", "get-url", "origin")) if shutil.which("gh") else None
 
 
 async def local_node_files(pack):
@@ -131,6 +143,15 @@ async def deployed_commit(name):
     return await run("git", "rev-parse", f"refs/cloud-run/{name}")
 
 
+async def branch_manifest(ref):
+    """The endpoint manifest a deploy commit carries. Each holds exactly one, under the name it was deployed with: older
+    commits and tags of a renamed endpoint still have it under the old name."""
+    paths = [p for p in (await run("git", "ls-tree", "-r", "--name-only", ref, "endpoints")).splitlines() if p.endswith("/manifest.json")]
+    if len(paths) != 1:
+        raise GitError(f"{ref} has {len(paths)} endpoint manifests instead of one")
+    return await run("git", "show", f"{ref}:{paths[0]}")
+
+
 async def restore_endpoints(names, save_manifest):
     """Restore the manifests of origin's cloud/<name> branches that have no local endpoint folder.
 
@@ -143,7 +164,7 @@ async def restore_endpoints(names, save_manifest):
             continue
         try:
             await deployed_commit(name)
-            text = await run("git", "show", f"refs/cloud-run/{name}:endpoints/{name}/manifest.json")
+            text = await branch_manifest(f"refs/cloud-run/{name}")
         except GitError:  # not a deploy branch of this plugin
             continue
         try:
@@ -171,7 +192,7 @@ async def released_manifest(name, tag, tag_commit, deployed):
         ref = f"refs/cloud-run-release/{name}"
         url = await run("git", "remote", "get-url", "origin")
         await run("git", "fetch", "-q", "--no-write-fetch-head", url, f"+refs/tags/{tag}:{ref}")
-    return json.loads(await run("git", "show", f"{ref}:endpoints/{name}/manifest.json"))
+    return json.loads(await branch_manifest(ref))
 
 
 async def is_ancestor(commit, of):
@@ -287,13 +308,84 @@ async def release(name, dockerfile):
         # Pushing to the URL, not the remote name, keeps git from also updating refs/remotes/origin/ (see deployed_commit).
         await run("git", "push", s["push_url"], f"{commit}:refs/heads/{s['deploy_branch']}")
     tag = s["next_release"]
-    if s["gh"]:
-        await run("gh", "release", "create", tag, "--target", commit, "--title", tag, "--generate-notes")
+    repo = await gh_repo()
+    if repo:
+        await run("gh", "release", "create", tag, "--repo", repo, "--target", commit, "--title", tag, "--generate-notes")
         return {"tag": tag, "published": True}
     url = release_page_url(await run("git", "remote", "get-url", "origin"), tag, commit)
     if url is None:
         raise GitError(f"Pushed {s['deploy_branch']}, but origin is not on GitHub: create release {tag} by hand")
     return {"tag": tag, "published": False, "url": url}
+
+
+async def origin_refs(name):
+    """{ref: object} of the endpoint's branch and release tags on origin."""
+    branch, tag = f"refs/heads/{deploy_branch(name)}", re.compile(rf"refs/tags/{re.escape(name)}-v\d+\.\d+\.\d+")
+    refs = {}
+    for line in (await run("git", "ls-remote", "origin", branch, f"refs/tags/{name}-v*")).splitlines():
+        sha, ref = line.split("\t")
+        if ref == branch or tag.fullmatch(ref):  # not the peeled ^{} lines
+            refs[ref] = sha
+    return refs
+
+
+async def releases(repo, name):
+    """The endpoint's GitHub releases, by tag."""
+    listed = json.loads(await run("gh", "release", "list", "--repo", repo, "--limit", "1000", "--json", "tagName"))
+    tag = re.compile(rf"{re.escape(name)}-v\d+\.\d+\.\d+")
+    return [r["tagName"] for r in listed if tag.fullmatch(r["tagName"])]
+
+
+async def forget_local_refs(name):
+    for ref in (await run("git", "for-each-ref", "--format=%(refname)", f"refs/cloud-run/{name}", f"refs/cloud-run-release/{name}")).splitlines():
+        await run("git", "update-ref", "-d", ref)
+
+
+async def rename_endpoint(old, new):
+    """Move cloud/<old> and the <old>-vX.Y.Z tags to the new name on origin, and with gh the GitHub releases too. The
+    new refs are pushed first and the old ones deleted last, each in one atomic push. Returns the releases left with
+    the old name (without gh). RunPod keeps building cloud/<old> until its branch is changed there."""
+    taken = await origin_refs(new)
+    if taken:
+        raise GitError(f"origin already has {', '.join(sorted(taken))}")
+    refs = await origin_refs(old)
+    await forget_local_refs(old)
+    if not refs:  # never deployed
+        return []
+    url, push_url = await run("git", "remote", "get-url", "origin"), await run("git", "remote", "get-url", "--push", "origin")
+    moved = {ref: ref.replace(f"refs/heads/{deploy_branch(old)}", f"refs/heads/{deploy_branch(new)}", 1) if ref.startswith("refs/heads/")
+             else f"refs/tags/{new}" + ref.removeprefix(f"refs/tags/{old}") for ref in refs}
+    held = {ref: f"refs/cloud-run-move/{ref.removeprefix('refs/')}" for ref in refs}  # pushing needs the objects here
+    await run("git", "fetch", "-q", "--no-write-fetch-head", url, *(f"+{ref}:{held[ref]}" for ref in refs))
+    try:
+        await run("git", "push", "-q", "--atomic", push_url, *(f"{held[ref]}:{moved[ref]}" for ref in refs))
+    finally:
+        for ref in held.values():
+            await run("git", "update-ref", "-d", ref)
+    repo, left = await gh_repo(), []
+    if repo:
+        for tag in await releases(repo, old):
+            await run("gh", "release", "edit", tag, "--repo", repo, "--tag", f"{new}{tag.removeprefix(old)}", "--title", f"{new}{tag.removeprefix(old)}")
+    else:
+        left = sorted(ref.removeprefix("refs/tags/") for ref in refs if ref.startswith("refs/tags/"))
+    await run("git", "push", "-q", "--atomic", push_url, *(f":{ref}" for ref in refs))
+    return left
+
+
+async def delete_endpoint(name):
+    """Delete the endpoint's GitHub releases (with gh), then its branch and tags on origin, then the fetched refs here.
+    Returns the releases left on GitHub (without gh)."""
+    repo, left = await gh_repo(), []
+    if repo:
+        for tag in await releases(repo, name):
+            await run("gh", "release", "delete", tag, "--repo", repo, "--yes", "--cleanup-tag")
+    refs = await origin_refs(name)
+    if not repo:
+        left = sorted(ref.removeprefix("refs/tags/") for ref in refs if ref.startswith("refs/tags/"))
+    if refs:
+        await run("git", "push", "-q", "--atomic", await run("git", "remote", "get-url", "--push", "origin"), *(f":{ref}" for ref in refs))
+    await forget_local_refs(name)
+    return left
 
 
 async def update():
@@ -306,8 +398,9 @@ async def update():
     await run("git", "push", "-q", "origin", branch)
 
 
-def add_routes(routes, manifests):
-    """`manifests` is the plugin's manifest module, passed in so this file imports without the plugin package (tests)."""
+def add_routes(routes, manifests, busy):
+    """`manifests` is the plugin's manifest module, passed in so this file imports without the plugin package (tests).
+    `busy(name)` says whether a cloud job or distributed run uses an endpoint, which can't be renamed or deleted then."""
     def endpoint(request):
         name = request.query.get("endpoint", "")
         if name not in manifests.endpoint_names():
@@ -332,6 +425,45 @@ def add_routes(routes, manifests):
                 return web.json_response(await release(name, dockerfile))
             except (GitError, asyncio.TimeoutError) as e:
                 return web.json_response({"error": str(e)}, status=500)
+
+    @routes.post("/cloud/endpoints/rename")
+    async def post_rename(request):
+        """Rename an endpoint: its folder, its branch, tags and (with gh) releases on GitHub."""
+        old, _ = endpoint(request)
+        new = (await request.json()).get("name", "").strip()
+        try:
+            manifests.endpoint_dir(new)
+        except ValueError as e:
+            return web.json_response({"error": str(e)}, status=400)
+        if new in manifests.endpoint_names():
+            return web.json_response({"error": f"Endpoint {new!r} already exists"}, status=409)
+        if busy(old):
+            return web.json_response({"error": f"{old} is running jobs. Rename it once they're done."}, status=409)
+        if lock.locked():
+            return web.json_response({"error": "A release is already in progress"}, status=409)
+        async with lock:
+            try:
+                left = await rename_endpoint(old, new)
+            except (GitError, asyncio.TimeoutError) as e:
+                return web.json_response({"error": str(e)}, status=500)
+            os.rename(manifests.endpoint_dir(old), manifests.endpoint_dir(new))
+        return web.json_response({"name": new, "branch": deploy_branch(new), "releases_left": left})
+
+    @routes.post("/cloud/endpoints/delete")
+    async def post_delete(request):
+        """Delete an endpoint: its folder, its branch, tags and (with gh) releases on GitHub. The RunPod endpoint stays."""
+        name, _ = endpoint(request)
+        if busy(name):
+            return web.json_response({"error": f"{name} is running jobs. Delete it once they're done."}, status=409)
+        if lock.locked():
+            return web.json_response({"error": "A release is already in progress"}, status=409)
+        async with lock:
+            try:
+                left = await delete_endpoint(name)
+            except (GitError, asyncio.TimeoutError) as e:
+                return web.json_response({"error": str(e)}, status=500)
+            shutil.rmtree(manifests.endpoint_dir(name))
+        return web.json_response({"releases_left": left})
 
     @routes.post("/cloud/endpoints/restore")
     async def post_restore(request):

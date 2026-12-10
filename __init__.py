@@ -251,5 +251,12 @@ async def cancel_cloud_jobs(request):
     return web.Response()
 
 
+def endpoint_busy(name):
+    """Whether a cloud job or distributed run uses the endpoint."""
+    endpoint_id = load_manifest(name).get("endpoint_id")
+    jobs = cloud.jobs.values() if cloud is not None else []
+    return any(endpoint_id and job.endpoint_id == endpoint_id for job in jobs) or any(name in run.backends for run in runs)
+
+
 manage.add_routes(server.routes)
-release.add_routes(server.routes, manifest)
+release.add_routes(server.routes, manifest, endpoint_busy)

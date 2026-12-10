@@ -32,8 +32,8 @@ function item(text, runtime, onToggle, onRemove) {
 
 const toggleRuntime = (entry) => { entry.runtime = !entry.runtime || undefined; };
 
-function toast(detail, severity = "info") {
-  app.extensionManager.toast.add({ severity, summary: "Cloud Run", detail, life: severity === "error" ? 8000 : 4000 });
+function toast(detail, severity = "info", life = severity === "error" ? 8000 : 4000) {
+  app.extensionManager.toast.add({ severity, summary: "Cloud Run", detail, life });
 }
 
 async function request(route, method, body) {
@@ -55,6 +55,7 @@ let modelFolders = [];
 let addablePacks = [];
 let workflowMissing = null;
 let creating = false;
+let renaming = false;
 let releaseStatus = null;
 let bucket = null;
 const FREE_TIER_BYTES = 10 * 1000 ** 3;  // Cloudflare R2's free storage
@@ -268,9 +269,59 @@ function endpointSection() {
       el("label", { style: `${MUTED}; display: flex; gap: 6px; align-items: center` }, copy, `Copy models, nodes and ComfyUI options from ${cloud.selected ?? "–"}`),
       row(button("Create", create), button("Cancel", () => { creating = false; render(); }, "textonly")));
   }
+  if (renaming) return renameSection();
   const choice = select(cloud.endpoints.map((e) => e.name), cloud.selected);
   choice.onchange = async () => { cloud.select(choice.value); await Promise.all([checkWorkflow(), loadReleaseStatus()]); };
-  return section("Endpoint", row(choice, button("New…", () => { creating = true; render(); })));
+  const manage = cloud.selected ? [row(button("Rename…", () => { renaming = true; render(); }, "textonly"), button("Delete…", deleteEndpoint, "textonly"))] : [];
+  return section("Endpoint", row(choice, button("New…", () => { creating = true; render(); })), ...manage);
+}
+
+// The branch is what the RunPod endpoint builds, so it's renamed too, and RunPod has to be told the new one.
+function renameSection() {
+  const old = cloud.selected;
+  const name = input({ value: old });
+  const go = button("Rename", async () => {
+    go.disabled = true;
+    go.textContent = "Renaming…";
+    let result;
+    try {
+      result = await request(`/cloud/endpoints/rename?endpoint=${encodeURIComponent(old)}`, "POST", { name: name.value.trim() });
+    } catch (e) {
+      go.disabled = false;
+      go.textContent = "Rename";
+      return toast(e.message, "error");
+    }
+    renaming = false;
+    await cloud.refresh();
+    cloud.select(result.name);
+    const left = result.releases_left.length ? ` Without the GitHub CLI, its GitHub releases keep their old names (${result.releases_left.join(", ")}).` : "";
+    toast(`Renamed ${old} to ${result.name}. In RunPod, set this endpoint's GitHub branch to ${result.branch}: until then, Deploy & release can't rebuild it.${left}`, "info", 20000);
+    await Promise.all([checkWorkflow(), loadReleaseStatus()]);
+  });
+  return section(`Rename ${old}`, name,
+    el("div", { style: MUTED, innerHTML: `Also renames its branch <code>cloud/${old}</code> and its release tags on GitHub${releaseStatus?.gh ? ", and its releases" : ""}. `
+      + "Afterwards, set the new branch in the RunPod endpoint's settings. Workflows that name it in run_on or continue_on need the new name." }),
+    row(go, button("Cancel", () => { renaming = false; render(); }, "textonly")));
+}
+
+async function deleteEndpoint() {
+  const name = cloud.selected;
+  const ok = await app.extensionManager.dialog.confirm({
+    title: `Delete ${name}`,
+    message: `This deletes ${name}'s settings here, its branch cloud/${name} and its release tags on GitHub${releaseStatus?.gh ? ", and its GitHub releases" : ""}. `
+      + "It can't be undone. The RunPod endpoint itself stays: delete it in RunPod if you no longer need it.",
+  });
+  if (!ok) return;
+  let result;
+  try {
+    result = await request(`/cloud/endpoints/delete?endpoint=${encodeURIComponent(name)}`, "POST");
+  } catch (e) {
+    return toast(e.message, "error");
+  }
+  await cloud.refresh();
+  const left = result.releases_left.length ? ` Without the GitHub CLI, its GitHub releases are still there (${result.releases_left.join(", ")}): delete them on the repository's releases page.` : "";
+  toast(`Deleted ${name}.${left}`, "info", left ? 20000 : 4000);
+  await Promise.all([checkWorkflow(), loadReleaseStatus()]);
 }
 
 function runpodSection(name, manifest) {

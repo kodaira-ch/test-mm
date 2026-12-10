@@ -2,6 +2,11 @@
 
 What changed in each version, newest first. The Cloud tab shows the sections of a plugin update before you install it, and the new ones once after updating. Each release starts with a line `## <version> (<date>)`.
 
+## 0.6.0 (2026-12-10)
+
+- Endpoints can be renamed and deleted in the Cloud tab. Both also rename or delete the endpoint's branch and release tags on GitHub, and with the GitHub CLI its releases. After a rename, set the new branch `cloud/<name>` in the RunPod endpoint's settings.
+- Releases made with the GitHub CLI always go to your `origin` repository, even when an `upstream` remote exists.
+
 ## 0.5.0 (2026-11-30)
 
 - Image setup: shell commands an endpoint's image runs while it's built, under Image setup in the Cloud tab, e.g. system libraries or a node pack's install script. ComfyUI-outputlists-combiner, for example, needs `apt-get update && apt-get install -y libegl1 libfontconfig1` to load in the cloud.
